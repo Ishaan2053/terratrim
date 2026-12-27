@@ -18,4 +18,8 @@ Only the latest version gets fixes.
 - **There is no login unless you set `TERRATRIM_API_TOKEN`.** The status page and the API show resource names, sizes and costs.
   Terratrim listens on `127.0.0.1` unless you change `host`. In the Docker image it listens on every address of the container, so publish the port on `127.0.0.1`, as
   `compose.yaml` does, or set a token and add TLS in front.
-- **Credentials come from the environment only.** A credential in `terratrim.json` or in `githubUrl` is rejected.
+- **A webhook sends data out.** If you set `TERRATRIM_WEBHOOK_URL`, that address receives the repository name, resource addresses,
+  regions, sizes, savings, links to pull requests and the reason of each change, which can quote an error from AWS. The URL is a
+  secret too: whoever knows a Slack webhook can post to it. Terratrim does not log it. Use `https`, because plain `http` is accepted.
+- **Credentials come from the environment only,** and so does the webhook URL. A credential in `terratrim.json` or in
+  `githubUrl` is rejected.

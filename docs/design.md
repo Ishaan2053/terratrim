@@ -45,15 +45,16 @@ Other clouds, Kubernetes, reserved instances and savings plans, automatic mergin
 
 - A smaller EC2 size needs a memory metric (CloudWatch agent), because CPU alone cannot justify one. A newer generation of the
   same size does not, because its memory stays the same.
-- At least 14 days of data covering 90% of the periods, all measured on the current size. `ResourceEvaluator` combines our own
-  record of deployments with what AWS can tell about resizes. [rules.md](rules.md) says how far that reaches.
+- At least 14 days of data covering 90% of the periods, all measured on the current size and, for volumes, at the current
+  performance. `ResourceEvaluator` combines our own record of deployments with what AWS can tell about resizes.
+  [rules.md](rules.md) says how far that reaches.
 - One change to a resource at a time: either one size down in the same family, or the same size in a newer family from a short list
   of pairs. The next change waits until the last one is finished, so a regression has one cause.
 - Burstable, autoscaled and local-storage instances are refused.
 - Root volumes are changed inside `root_block_device`. `ebs_block_device` is left alone, because changing it replaces the instance.
 - Utilisation is expected to rise after a downsize. The watch compares against the *projection*, not the old baseline.
-- gp3 volumes always get an explicit `iops`. The AWS provider otherwise sends the gp2 figure from state, which gp3 may
-  reject or charge for. This comes from reading the provider source, not from a real apply.
+- gp3 volumes always get an explicit `iops` and `throughput`. The AWS provider otherwise sends the gp2 IOPS from state, which gp3 may
+  reject or charge for, and AWS may bill the throughput gp2 had. This comes from the provider source and the AWS guide, not from a real apply.
 - A resource that could not be examined is refused as `evaluation-failed`, apart from those with too little data.
 - Missing data is never read as healthy: a gap of more than an hour starts the watch again, and without a full watch before the
   deadline the change ends as `inconclusive`, not `verified`.
@@ -111,7 +112,7 @@ since when the current instance has run at it. So each resource has a watch of i
 - If all that is left was rolled back to the original size, the change ends as `reverted`.
 - A size that was closed, reverted or rolled back counts as rejected for that resource and is not proposed again. For one rolled
   back resource of several this holds however the change ends. Attributes that a change only adds, such as the IOPS of a gp3
-  volume, do not make it a different proposal.
+  volume, do not make it a different proposal. Nor do other figures where a change only lowers figures.
 - A resource that AWS does not know is not given up at once, because Terraform may be replacing it. It counts as gone after six
   hours if the state does not list it either, and at the watch deadline in any case. The replacement starts a new watch, which
   ends no later than the deadline of the first.
@@ -153,6 +154,8 @@ flowchart TD
   Http --> Jobs
   Http --> Persistence
   Jobs --> Changes
+  Jobs --> Notifications[NotificationsModule]
+  Notifications --> Persistence
   Changes --> Analysis[AnalysisModule]
   Changes --> Events[EventsModule]
   Changes -. CLOUD .-> Aws[AwsModule]
@@ -193,6 +196,24 @@ resource, to show what the measurements alone would support and how far its size
 database is the record, no state change depends on a listener, and a listener that throws is logged and ignored. `serve` logs
 them, `scan` collects failures for its report, `demo` prints them.
 
+### Notifications
+
+An event that is lost with the process cannot promise a message, so the webhook does not listen to events. It has an outbox:
+
+1. `SqliteChangeStore.transition` writes the move and a row in `notifications` in one transaction, if the store was told to
+   announce that state. `ChangeStore` does not mention it; the delivery sees the table through its own port, `NOTIFICATION_OUTBOX`.
+2. The `notify` job claims the oldest row that is due, which counts an attempt and hides the row for a minute, longer than an attempt
+   can take. So two processes do not send the same row at once, and a process that dies leaves it to be tried again.
+3. The row is deleted after a 2xx answer. A crash in between sends it again under the same id: delivery is at least once.
+4. A failure postpones the row, twice as long each time, and ends the run, because there is only one receiver. After 12 attempts the
+   row is marked as given up. It stays in the table, so the metric survives a restart.
+
+The message is composed when it is sent, but only from the stored event and from fields that no longer change, so every attempt says
+the same. A format is one `WebhookFormat` in `src/notifications/formats`. `WebhookClient` signs and posts. Its errors carry only a
+status or an error code, because those of `fetch` can name the host or the URL.
+
+`AppModule` leaves both the outbox and the job off without a webhook and in a dry run. `scan` and `demo` never have them.
+
 ### Configuration
 
 `loadConfig` puts flags over environment over `terratrim.json` over defaults, and reports every mistake with its source and
@@ -223,7 +244,7 @@ have to be our own code, and its `ConfigService` would open the whole environmen
 - A run that finds the lease taken, for example by a process that was killed, counts as neither success nor failure and is tried
   again a minute later. `/readyz` stays at 503 until a scan has really run, and goes back to 503 if a job runs for more than an hour.
 - Nest starts the jobs before it binds the port, so `serve` closes the application if that fails.
-- `scan` and `advance` run one at a time; one that comes due while the other runs waits for it. On shutdown the running job gets
+- `scan`, `advance` and `notify` run one at a time; one that comes due while another runs waits for it. On shutdown the running job gets
   ten seconds in `onModuleDestroy`, the first phase. The database closes in `onApplicationShutdown`, the last one, after the HTTP
   server. Being on different phases, they do not depend on how Nest orders providers within one. Being killed is safe too.
 - Nest and the AWS SDK are loaded with `import()`, so help and configuration mistakes do not wait for them.
@@ -232,7 +253,9 @@ have to be our own code, and its `ConfigService` would open the whole environmen
 
 1. Add the kind to `RESOURCE_KINDS` in `src/core/types.ts`, and teach `src/terraform/state.ts`, `src/aws/cloud.ts` and the zod
    schemas in the store about it.
-   A rule for a kind that already exists does not need this step.
+   A rule for a kind that already exists does not need this step. A new metric needs an entry in `METRIC_NAMES` in
+   `src/core/types.ts`. The compiler then asks for its label in the pull request, but not for its source: that goes in `METRIC_SPECS`
+   in `src/aws/cloud.ts`.
 2. Write a class in `src/analysis/rules`. Name every metric it reads or guards; nothing else is fetched. Throw `Refused` to leave
    a resource alone. A second rule for a kind needs its own `order`; the largest saving wins, and `order` settles ties.
 
@@ -269,7 +292,8 @@ have to be our own code, and its `ConfigService` would open the whole environmen
 | `src/analysis` | rules, their registry, `CostAnalysisService`; `judge` is pure | yes |
 | `src/changes` | the workflow; pull request texts are pure | yes |
 | `src/events` | event classes, `DomainEvents`, the logging listener | yes |
-| `src/persistence` | `SqliteChangeStore` | module and shutdown hook |
+| `src/notifications` | the delivery job, message formats, the webhook client | yes |
+| `src/persistence` | `SqliteChangeStore` and its outbox | module and shutdown hook |
 | `src/aws` | `AwsCloud`, the size and price catalog | modules only |
 | `src/github`, `src/local` | `GitHubForge`; `LocalForge`, read-only over a directory | modules only |
 | `src/configuration`, `src/clock` | settings, credentials, time | modules only |

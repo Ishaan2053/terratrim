@@ -8,6 +8,7 @@ What Terratrim looks for, the limits it applies, and why it leaves a resource al
 | [EC2 newer generation](#ec2-newer-generation) | `aws_instance` | same size in a newer, cheaper family |
 | [RDS right-sizing](#rds-right-sizing) | `aws_db_instance` | one class down in the same family |
 | [gp2 to gp3](#gp2-to-gp3) | `aws_ebs_volume`, root volume of `aws_instance` | volume type, IOPS and throughput |
+| [gp3 provisioning](#gp3-provisioning) | the same volumes, already gp3 | less IOPS and throughput |
 
 ## When several rules match
 
@@ -15,7 +16,7 @@ A resource gets one change at a time, so that a regression has one cause.
 
 1. Every rule for the kind is asked. The largest monthly saving wins.
 2. On a tie the lowest `order` in `@CostRuleFor` wins. Two rules of one kind with the same order stop the process at start-up.
-3. If every rule refuses, the refusal of the lowest order is reported.
+3. If every rule refuses, the refusal of the lowest order is reported. A rule for another volume type does not count.
 4. While a change to a resource is unfinished, scans skip that resource. The other saving is found by a later scan.
 
 An instance and its root volume are two resources, as they are to AWS. Each can have its own change at the same time.
@@ -39,9 +40,12 @@ A percentage measured on a larger size says little about the current one, so old
 - **RDS**: the event log of the database shows class changes. It goes back 14 days. Metrics from before a database was created under
   the same name do not count either.
 - **EC2**: a resize needs a stop and a start. If the instance was not started again during the lookback, all data counts. A reboot is
-  not a start. If it was, the `InstanceType` dimension of the CloudWatch agent's metrics shows whether the type changed. It is in the
-  configuration that the agent's wizard writes. Without it, AWS gives no way to tell a resize from a restart, and only data since the start counts.
-- **EBS**: IOPS and throughput are not shares of the size, so all data counts.
+  not a start. If it was, the `InstanceType` dimension of the CloudWatch agent's metrics shows whether the type changed. The
+  agent's wizard adds it if you say yes to EC2 dimensions. Without it, AWS gives no way to tell a resize from a restart, and only data since the start counts.
+- **EBS**: IOPS and throughput are not shares of the size, but the old limit may have held them down. Someone who has just raised the
+  IOPS would otherwise be told that the old ones are enough. So data from before the last modification of the volume, of any kind, supports no
+  change, and a high peak in it can still prevent one. AWS reports only the last modification. [17] It does not say for how long it keeps it.
+  A limit set by the instance is not noticed: after a move to an instance with more EBS bandwidth, older peaks may be too low.
 
 Where nobody can say which size older data belongs to, as with RDS events from more than 14 days ago, it never supports a change, but a
 busy period in it can still prevent one, even if most of that data is missing.
@@ -66,9 +70,12 @@ A resource tagged `terratrim:ignore = "true"` is left alone. For a root volume t
 | Status checks | not failing already | any failure |
 
 A size with "up to" some bandwidth only bursts to it, for 5 to 60 minutes, and then falls back to its baseline. The baselines are in
-`src/aws/network-baseline.ts`. [3] [4] [5] Where AWS publishes none, the busiest hour may not average more than 0.25 Gbps. Incoming and
+`src/aws/network-baseline.ts`. [3] [4] [5] [12] Where AWS publishes none, the busiest hour may not average more than 0.25 Gbps. Incoming and
 outgoing traffic are added up, although AWS limits each on its own, so this errs on the safe side. The watch cannot see throttling:
 traffic held at the baseline looks like less traffic.
+
+One limit is not checked: below 32 vCPUs, traffic through an internet gateway is held to 5 Gbps, whatever the size advertises. [13] The
+metrics do not say where traffic goes.
 
 Without a memory metric this rule refuses, because CPU alone cannot justify less memory. That includes Windows: its counter
 "% Committed Bytes In Use" is a share of RAM and page file together, so it does not show how much RAM is needed. Burstable, flex, local-disk, metal,
@@ -139,7 +146,8 @@ The default `max_connections` follows the formulas of [7], with 90% of the memor
 | Setting | Value |
 |---|---|
 | IOPS and throughput | the observed peak plus 20%, but no more headroom than gp2 itself could deliver |
-| IOPS | at least 3000 and at least 4 per MiB/s; always written to the source |
+| IOPS | at least 3000 and at least 4 per MiB/s |
+| In the source | both are always written, even at the baseline |
 | Guards | the higher of the observed peak and 95% of what is provisioned, where gp2 could have done more; elsewhere only that data keeps arriving |
 
 Peaks are those of the busiest minute (`VolumeAvgIOPS` and `VolumeAvgThroughput`), and the guards watch the same metrics. [11] AWS
@@ -147,6 +155,11 @@ publishes them for volumes on Nitro instances. For other volumes there are only 
 the IOPS gp2 had, and the pull request says that short throttling of throughput would go unnoticed.
 
 It is refused when the extra IOPS and throughput cost more than the lower storage price saves, and on Outposts.
+
+Without a throughput in the source, AWS may provision that of the gp2 volume, up to 250 MiB/s, and bill what exceeds 125. The user guide says
+so [14], but the API reference gives 125 as the default [10]. Writing it makes the difference irrelevant.
+So a module that takes the volume type from a variable must also set `iops` and `throughput`, for example from variables that default to
+`null`. Otherwise there is no safe place to add them, and the volume is refused.
 
 ### Root volumes
 
@@ -166,19 +179,41 @@ are listed as `type`, which is `volume_type` in the block.
 In the provider's schema every setting of `ebs_block_device`, the volume type included, forces a new resource. [9] The one-line
 edit would destroy and recreate the instance. Use `aws_ebs_volume` with `aws_volume_attachment` for data volumes; those are covered.
 
+## gp3 provisioning
+
+`Gp3ProvisioningRule`, order 1. A gp3 volume pays for what is provisioned above 3000 IOPS and 125 MiB/s [8], used or not. This rule lowers
+what the load does not need.
+
+| Setting | Value |
+|---|---|
+| IOPS and throughput | the observed peak plus 20%, never more than now, never below 3000 and 125 |
+| IOPS | at least 4 per MiB/s |
+| Guards | 95% of each lowered figure; for a figure that stays, only that data keeps arriving |
+
+- AWS lowers the performance of a volume in place, without detaching it. [15] A volume can be modified four times in 24 hours, and only
+  after the last modification has completed. [14] A revert may have to wait for that.
+- The figures of the busiest minute are required. For gp2 the rule above can do without them by keeping the IOPS. Here nothing would be left to
+  lower, and the watch could not see throttling. Volumes on instances that are not Nitro are therefore refused.
+- Every figure that is lowered must be set in the source and traceable, or neither is changed. One that is absent there is not added:
+  a new volume would get the baseline, so a higher figure in state came from somewhere else.
+- Root volumes are included. One case is refused: the IOPS could go down, but more than 125 MiB/s have to stay. The provider then sends
+  only the IOPS. [9] AWS documents that the throughput is kept [10], but the provider's code for `aws_ebs_volume` says that it is not. [16]
+- After such a change was closed or reverted, that attribute of the volume is not lowered again, whatever the figure would be. The
+  pull request says so.
+
 ## Refusal codes
 
 | Code | Meaning |
 |---|---|
 | `already-right-sized` | Nothing smaller, newer or cheaper that fits the observed load. Also used for the opt-out tag. |
-| `insufficient-data` | Less than 14 days that certainly belong to the current size, or a metric is missing or covers less than 90%. |
+| `insufficient-data` | Less than 14 days that certainly belong to the current size and performance, or a metric is missing or covers less than 90%. |
 | `evaluation-failed` | Reading or judging the resource failed. Says nothing about the resource. The cause is in the log. |
 | `missing-memory-metric` | EC2 without a memory metric from the CloudWatch agent for Linux. |
 | `burstable` | A `t` or `-flex` type. AWS guarantees only part of its CPU all the time. |
 | `autoscaled` | An Auto Scaling group manages the instance. |
 | `local-storage` | The type has local disks, which a resize would change. |
 | `unsupported-engine` | An RDS engine other than MySQL, PostgreSQL and MariaDB. |
-| `unknown-type` | The type or volume size is missing from state, or the type is not in the catalog. |
+| `unknown-type` | The type, volume size or gp3 performance is missing from state, or the type is not in the catalog. |
 | `no-saving` | No price, not billed at the list price, not cheaper, or below `minMonthlySavingUsd`. |
 | `untraceable-expression` | The value comes from something Terratrim does not follow, or there is no safe place to add one. |
 | `remote-module` | The resource is in a module without a local source. |
@@ -204,9 +239,16 @@ Read on 28 December 2026.
 3. [General purpose specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/gp.html)
 4. [Compute optimized specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/co.html)
 5. [Memory optimized specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/mo.html)
-6. [Savings Plans](https://aws.amazon.com/savingsplans/compute-pricing/) (Reserved Instances: not checked again)
-7. [RDS quotas](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Limits.html) (not read again for this page)
+6. [Savings Plans](https://aws.amazon.com/savingsplans/compute-pricing/) and
+   [Reserved Instances](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/apply_ri.html)
+7. [RDS quotas](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Limits.html)
 8. [General Purpose SSD volumes](https://docs.aws.amazon.com/ebs/latest/userguide/general-purpose.html)
 9. [AWS provider, `ec2_instance.go`](https://github.com/hashicorp/terraform-provider-aws/blob/main/internal/service/ec2/ec2_instance.go)
 10. [ModifyVolume](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifyVolume.html)
 11. [CloudWatch metrics for EBS](https://docs.aws.amazon.com/ebs/latest/userguide/using_cloudwatch_ebs.html)
+12. [Previous generation specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/pg.html)
+13. [Instance network bandwidth](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-instance-network-bandwidth.html)
+14. [Modifying a volume](https://docs.aws.amazon.com/ebs/latest/userguide/ebs-modify-volume.html)
+15. [Request EBS volume modifications](https://docs.aws.amazon.com/ebs/latest/userguide/requesting-ebs-volume-modifications.html)
+16. [AWS provider, `ebs_volume.go`](https://github.com/hashicorp/terraform-provider-aws/blob/main/internal/service/ec2/ebs_volume.go)
+17. [DescribeVolumesModifications](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeVolumesModifications.html)

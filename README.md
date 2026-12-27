@@ -116,6 +116,9 @@ your base branch with required reviews.
 **4. Turn the dry run off** with `TERRATRIM_DRY_RUN=false` when you agree with the findings. At most three pull requests are open at
 once, reverts not counted.
 
+To hear about regressions and reverts, set `TERRATRIM_WEBHOOK_URL`. It takes signed JSON or
+[Slack messages](docs/configuration.md#notifications).
+
 Without `TERRATRIM_API_TOKEN` there is no login, so keep the service on `127.0.0.1`.
 [docs/configuration.md](docs/configuration.md) has every setting, the HTTP API and its security. There is also a
 [Dockerfile](Dockerfile), which CI builds and runs, and a [compose.yaml](compose.yaml), which has not been tried yet.

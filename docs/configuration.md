@@ -23,6 +23,8 @@ variables are separated by commas.
 | `deployDeadlineHours` | `TERRATRIM_DEPLOY_DEADLINE_HOURS` | `336` | After this, a merged change is given up where it was not applied, and watched where it was |
 | `scanIntervalMinutes` | `TERRATRIM_SCAN_INTERVAL_MINUTES` | `1440` | How often to look for savings |
 | `advanceIntervalMinutes` | `TERRATRIM_ADVANCE_INTERVAL_MINUTES` | `5` | How often to check pull requests, deployments and watches |
+| `webhookFormat` | `TERRATRIM_WEBHOOK_FORMAT` | `json` | `json`, or `slack` for a Slack incoming webhook. See [Notifications](#notifications) |
+| `webhookStates` | `TERRATRIM_WEBHOOK_STATES` | all six | Which of `pr_open`, `regressed`, `revert_open`, `verified`, `inconclusive` and `stalled` are announced |
 | `database` | `TERRATRIM_DATABASE` | `terratrim.db` | SQLite file. Use one per repository |
 | `host` | `TERRATRIM_HOST` | `127.0.0.1` | Address to listen on |
 | `port` | `TERRATRIM_PORT` | `3000` | Port to listen on |
@@ -53,9 +55,54 @@ They are read from the environment only. A credential in `terratrim.json` is rej
 - **GitHub:** `GITHUB_TOKEN`, or `GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID` and `GITHUB_APP_PRIVATE_KEY_FILE` (or
   `GITHUB_APP_PRIVATE_KEY`). It needs to read and write repository contents and pull requests.
 - **API token, optional:** `TERRATRIM_API_TOKEN`, at least 32 characters. See [HTTP](#http).
+- **Webhook, optional:** `TERRATRIM_WEBHOOK_URL` and `TERRATRIM_WEBHOOK_SECRET`. See [Notifications](#notifications).
 - **AWS:** the usual SDK sources. [iam-policy.json](iam-policy.json) lists every permission, all of them read-only. Replace
   the bucket and key. State encrypted with your own KMS key also needs `kms:Decrypt` on that key. State in local files needs
   no S3 permission.
+
+## Notifications
+
+With `TERRATRIM_WEBHOOK_URL` set, Terratrim posts a message when a change reaches one of `webhookStates`. The URL is treated as a
+secret: it comes from the environment only and is never logged. A dry run sends nothing.
+
+`json` sends this. `slack` sends a short text with the same facts.
+
+```json
+{
+  "id": "5b0c5b0e-6f0e-4c55-9d0c-0f6f5d1f3f0a",
+  "type": "change.regressed",
+  "timestamp": "2026-01-31T12:00:00.000Z",
+  "data": {
+    "repository": "acme/infra",
+    "changeId": "2d75a6e22af91d91",
+    "state": "regressed",
+    "previousState": "watching",
+    "reason": "cpu_percent stayed above 64 for 3 consecutive datapoints (worst 88.49)",
+    "monthlySavingUsd": 248.2,
+    "resources": [
+      {
+        "address": "aws_instance.api",
+        "region": "us-east-1",
+        "changes": [{ "attribute": "instance_type", "from": "c6i.4xlarge", "to": "c6i.2xlarge" }]
+      }
+    ],
+    "pullRequest": { "number": 2, "url": "https://github.com/acme/infra/pull/2" },
+    "revertPullRequest": null
+  }
+}
+```
+
+`revertPullRequest` is only set for `revert_open`. The reason of an `inconclusive` change can quote an error from AWS.
+
+- **Repeated messages.** A message can arrive twice, for example after a crash. `id`, also in the `webhook-id` header, is the same
+  each time, so ignore one you have seen. Messages can also arrive out of order; `timestamp` says when the change moved.
+- **Failures.** Anything but a 2xx answer within ten seconds is a failure, redirects included. Terratrim tries again after a minute,
+  then at growing intervals of up to six hours, and gives up after 12 attempts, about 20 hours in all. That is logged and counted in
+  `terratrim_notifications_given_up_total`.
+- **Signature.** Set `TERRATRIM_WEBHOOK_SECRET` to the output of `openssl rand -base64 32` to have messages signed as
+  [Standard Webhooks](https://www.standardwebhooks.com) describes, which has libraries to check them. `webhook-signature` is `v1,` and
+  the base64 HMAC-SHA256 of `<webhook-id>.<webhook-timestamp>.<body>`, with the decoded secret as key. Reject old timestamps.
+- **Turning it off.** Messages that were waiting stay in the database, and are sent if a webhook is set again.
 
 ## HTTP
 
@@ -67,7 +114,7 @@ They are read from the environment only. A credential in `terratrim.json` is rej
 | `/refusals` | Resources left alone, with the reason. The cause of a failed evaluation is only in the log |
 | `/events` | Server-Sent Events: changes that move, notices and failures. Missed events are not repeated |
 | `POST /scans` | Requests a scan and answers 202, or 503 while the process is shutting down. Only exists when there is an API token |
-| `/metrics` | Prometheus metrics. Alert on `terratrim_job_runs_total{result="failure"}` and `terratrim_job_failed_items_total` |
+| `/metrics` | Prometheus metrics. Alert on `terratrim_job_runs_total{result="failure"}` and `terratrim_job_failed_items_total`, and with a webhook on `terratrim_notifications_given_up_total` |
 | `/healthz` | The process is up |
 | `/readyz` | The database answers, the latest scan worked and no job has been running for more than an hour. A scan in which no resource could be evaluated did not work |
 | `/docs`, `/docs/openapi.json` | API documentation |
