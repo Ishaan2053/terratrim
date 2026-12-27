@@ -6,7 +6,7 @@
   "linter": {
     "rules": {
       "style": { "noNonNullAssertion": "off", "useImportType": "off" },
-      "complexity": { "useLiteralKeys": "off" }
+      "complexity": { "useLiteralKeys": "off", "noStaticOnlyClass": "off" }
     }
   }
 }

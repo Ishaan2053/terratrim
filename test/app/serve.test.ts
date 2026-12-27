@@ -1,0 +1,100 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { serve } from '../../src/app/serve.js';
+import { loadShop, SHOP_DIR, SimWorld } from '../../src/sim/world.js';
+import { FakeGitHub } from '../github/fake-github.js';
+import { FakeAws } from './fake-aws.js';
+
+const shop = await loadShop();
+const hub = new FakeGitHub();
+let aws: FakeAws;
+let dir: string;
+let log = '';
+let env: Record<string, string>;
+
+beforeEach(async () => {
+  dir = mkdtempSync(join(tmpdir(), 'terratrim-serve-'));
+  const world = new SimWorld(shop);
+  world.clock.advance(Date.now() - world.clock.now());
+  aws = new FakeAws(world, {});
+  await hub.start();
+  hub.push('main', Object.fromEntries(shop.files));
+  env = {
+    GITHUB_TOKEN: 'test-token',
+    TERRATRIM_GITHUB_URL: hub.url,
+    TERRATRIM_REPO: 'acme/infra',
+    TERRATRIM_STATE: join(SHOP_DIR, 'terraform.tfstate'),
+    TERRATRIM_DATABASE: join(dir, 'changes.db'),
+    TERRATRIM_PORT: '0',
+    TERRATRIM_MAX_OPEN_PRS: '3',
+  };
+  vi.stubEnv('AWS_ENDPOINT_URL', await aws.listen());
+  vi.stubEnv('AWS_ACCESS_KEY_ID', 'test');
+  vi.stubEnv('AWS_SECRET_ACCESS_KEY', 'aws-secret');
+  vi.spyOn(process.stdout, 'write').mockImplementation((text) => {
+    log += String(text);
+    return true;
+  });
+  vi.spyOn(process.stderr, 'write').mockImplementation((text) => {
+    log += String(text);
+    return true;
+  });
+});
+afterEach(async () => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  aws.close();
+  await hub.stop();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+const settled = (app: NestExpressApplication) =>
+  vi.waitFor(
+    async () => {
+      const url = await app.getUrl();
+      expect((await fetch(`${url}/readyz`)).status).toBe(200);
+      expect(await (await fetch(`${url}/metrics`)).text()).toContain('{job="advance",result="success"} 1');
+    },
+    { timeout: 20_000, interval: 100 },
+  );
+
+it('goes from real GitHub and AWS requests to pull requests, and repeats none after a restart', {
+  timeout: 60_000,
+}, async () => {
+  let app = await serve(env, dir);
+  await settled(app);
+  expect(hub.pulls).toEqual([]);
+  expect(log).toContain('Dry run');
+  await app.close();
+
+  // The findings of the dry run are still in the database, and turning it off opens them, up to the limit.
+  app = await serve({ ...env, TERRATRIM_DRY_RUN: 'false' }, dir);
+  await settled(app);
+  expect(hub.pulls.map(({ title }) => title)).toEqual([
+    'Resize aws_db_instance.orders to db.r6g.large (saves about $327.77/month)',
+    'Resize aws_instance.api to c6i.2xlarge (saves about $248.20/month)',
+    'Resize module.service["checkout"].aws_instance.this and 1 more to m6i.large (saves about $140.16/month)',
+  ]);
+  const before = hub.files('main');
+  const branch = hub.files(hub.pulls[1]!.head);
+  expect(Object.keys(branch).filter((path) => branch[path] !== before[path])).toEqual(['locals.tf']);
+  expect(branch['locals.tf']).toBe(before['locals.tf']!.replace('c6i.4xlarge', 'c6i.2xlarge'));
+  await app.close();
+
+  app = await serve({ ...env, TERRATRIM_DRY_RUN: 'false' }, dir);
+  await settled(app);
+  await app.close();
+  expect(hub.pulls).toHaveLength(3);
+  expect(log).not.toMatch(/test-token|aws-secret|not-a-real-password/);
+  expect(log).not.toMatch(/ERROR/);
+});
+
+it('warns when it can be reached from elsewhere', async () => {
+  const app = await serve({ ...env, TERRATRIM_HOST: '0.0.0.0' }, dir);
+  await settled(app);
+  await app.close();
+  expect(log).toContain('There is no login');
+});
