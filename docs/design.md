@@ -36,66 +36,206 @@ Other clouds, Kubernetes, reserved instances and savings plans, automatic mergin
 
 ## Safety rules
 
-- EC2 needs a memory metric (CloudWatch agent). Without one it is refused, because CPU alone cannot justify a smaller size.
+- A smaller EC2 size needs a memory metric (CloudWatch agent), because CPU alone cannot justify one. A newer generation of the
+  same size does not, because its memory stays the same.
 - At least 14 days of data covering 90% of the periods.
-- One size step at a time, in the same family.
+- One change to a resource at a time: either one size down in the same family, or the same size in a newer family from a short list
+  of pairs. The next change waits until the last one is finished, so a regression has one cause.
 - Burstable, autoscaled and local-storage instances are refused.
+- Root volumes are changed inside `root_block_device`. `ebs_block_device` is left alone, because changing it replaces the instance.
 - Utilisation is expected to rise after a downsize. The watch compares against the *projection*, not the old baseline.
 - gp3 volumes always get an explicit `iops`. The AWS provider otherwise sends the gp2 figure from state, which gp3 may
   reject or charge for. This comes from reading the provider source, not from a real apply.
+- A resource that could not be examined is refused as `evaluation-failed`, apart from those with too little data.
 - Missing data is never read as healthy: the change ends as `inconclusive`, not `verified`.
 
 ## Durable workflow
 
 SQLite holds each change and its state. External effects are idempotent by construction: the change id is a hash of its
-content, the branch name derives from the id, and opening a pull request first looks for one on that branch. A crash between an
-effect and its record is repaired by repeating the effect. An expiring lease stops two processes from ticking at once.
+content, the branch name derives from what is stored, and opening a pull request first looks for one on that branch. A crash
+between an effect and its record is repaired by repeating the effect. An expiring lease stops two processes from ticking at
+once.
+
+```mermaid
+stateDiagram-v2
+  [*] --> proposed: scan
+  proposed --> proposed: source moved, planned again
+  proposed --> [*]: no longer holds
+  proposed --> pr_open
+  pr_open --> merged
+  pr_open --> closed
+  merged --> watching: live everywhere
+  merged --> stalled: never deployed
+  merged --> superseded: resized by someone else
+  watching --> verified
+  watching --> inconclusive: not enough data by the deadline
+  watching --> superseded
+  watching --> regressed
+  regressed --> revert_open
+  regressed --> reverted: source already restored
+  regressed --> superseded
+  revert_open --> reverted
+  revert_open --> revert_closed
+```
+
+`src/core/lifecycle.ts` is the source of this table, and the store rejects any other move.
 
 A regressed change normally ends through its revert pull request. If a person has already restored the source it ends as
 `reverted`, and if someone has resized the resource by hand it ends as `superseded`. Otherwise it stays `regressed`, with a
 note, until somebody acts.
 
+Metrics that cannot be read before the watch deadline are retried on every tick. After it, one more failure ends the change as
+`inconclusive`.
+
 The store keeps one repository per database: change ids do not include the repository name.
 
-One case needs a person: if a crash leaves a branch without a pull request and the base then changes the same file, the
-branch no longer matches the new plan. Terratrim leaves it alone and logs an error on each tick until it is deleted.
+**Branches that cannot be used.** A crash can leave a branch without a pull request. If the base then changes the same file,
+the branch no longer matches the new plan. Terratrim never force-pushes or deletes, so it gives the branch up:
+
+1. The forge finds no pull request for the branch in any state, looks again for a few seconds because GitHub's list can lag,
+   and only then rejects with `BranchUnusableError`.
+2. The store counts the abandoned branch and forgets the attempt, in one transaction.
+3. The next tick asks for `terratrim/<id>-2`, then `-3`, and so on. Reverts do the same with `terratrim/<id>-revert`.
+
+A crash before step 2 repeats step 1. A crash after it finds the new name in the database. The count starts again at zero in the
+next state. A second pull request would need a process that hangs for longer than the lease between creating the branch and the
+pull request, while the base changes and another process takes over.
+
+## Architecture
+
+One NestJS process. Nest composes everything, in `serve`, `scan`, `demo` and the tests alike; there is no second, hand-wired
+object graph.
+
+```mermaid
+flowchart TD
+  App[AppModule] --> Http[HttpModule]
+  App --> Jobs[JobsModule]
+  App --> Changes[ChangesModule]
+  Http --> Jobs
+  Http --> Persistence
+  Jobs --> Changes
+  Changes --> Analysis[AnalysisModule]
+  Changes --> Events[EventsModule]
+  Changes -. CLOUD .-> Aws[AwsModule]
+  Changes -. FORGE .-> GitHub[GitHubModule]
+  Changes -. STATE_SOURCE .-> Terraform[TerraformModule]
+  Changes -. CHANGE_STORE .-> Persistence[PersistenceModule]
+  Analysis --> Catalog[CatalogModule]
+  App --> Global[ConfigurationModule and ClockModule, global]
+```
+
+Dotted lines are ports. `ChangesModule` does not know the modules behind them: whoever registers it passes them as `imports`.
+
+| Root module | CLOUD | FORGE | STATE_SOURCE | CHANGE_STORE |
+|---|---|---|---|---|
+| `AppModule` (`serve`) | `AwsModule` | `GitHubModule` | `TerraformModule` | SQLite file |
+| `ScanModule` (`scan`) | `AwsModule` | `LocalForgeModule` | `TerraformModule` | in memory |
+| `DemoModule` (`demo`) | `SimulationModule` | `SimulationModule` | `SimulationModule` | in memory |
+| `test/support/workflow.ts` | `overrideProvider` | `overrideProvider` | `overrideProvider` | `overrideProvider` |
+
+### The workflow
+
+- `ScanService` looks for savings and records proposals.
+- `ChangeWorkflow` gives each unfinished change to the handler of its state. A handler that throws is reported, and the others
+  carry on.
+- `WorkflowLease` queues runs in this process and keeps other processes out. `renew()` comes before every effect that must not
+  happen twice.
+- `ChangeRecorder` moves changes: first the store, then the event.
+- `PullRequestService` is the only caller of `ensurePullRequest`.
+
+### Events
+
+`ChangeTransitioned`, `WorkflowNotice` and `WorkflowFailure` go out through `@nestjs/event-emitter`. They only notify: the
+database is the record, no state change depends on a listener, and a listener that throws is logged and ignored. `serve` logs
+them, `scan` collects failures for its report, `demo` prints them.
+
+### Configuration
+
+`loadConfig` puts flags over environment over `terratrim.json` over defaults, and reports every mistake with its source and
+without its value. This happens before Nest is loaded. We do not use `@nestjs/config`: that order and those messages would still
+have to be our own code, and its `ConfigService` would open the whole environment, tokens included, to every provider.
+
+### HTTP
+
+- `HttpModule` provides the filter, guards, validation pipe and serializer for the whole application. `configureHttp` adds what must
+  run before the routes of Nest and also cover `/docs`: request ids, the access log and security headers.
+- One Zod schema per answer, given to `@Returns`, documents it in OpenAPI and removes every field it does not name. Inputs use the
+  same schemas through `StandardSchemaValidationPipe`.
+- `HostGuard` runs before `ApiTokenGuard`. `ApiTokenGuard` and `ScansController` are only registered when there is a token.
+- `/changes` pages by position and not by offset, so changes that move or disappear meanwhile do not shift the pages.
+- `/events` keeps nothing for later, and Nest drops a client that lets 256 KiB wait. The streams end in
+  `beforeApplicationShutdown`: after the jobs, before the server closes.
+- Causes of failed evaluations stay in the log. `/refusals`, `/events`, the status page and the health checks only say that
+  something failed. One exception: the reason of a change that ended as `inconclusive` because its metrics could not be read quotes
+  the last error.
+- The status page has no script. It is safe to show text from other people's repositories, and works everywhere.
+
+### Start-up and shutdown
+
+- `CostRuleRegistry` and `StateHandlerRegistry` check for missing and conflicting entries in `onModuleInit`, so a gap stops the
+  process.
+- Event listeners are registered in `onApplicationBootstrap`. Nest calls the deepest modules first, so that happens before
+  `JobsService` starts the first jobs in the same phase.
+- `scan` and `advance` run one at a time; one that comes due while the other runs waits for it. On shutdown the running job gets
+  ten seconds in `onModuleDestroy`, the first phase. The database closes in `onApplicationShutdown`, the last one, after the HTTP
+  server. Being on different phases, they do not depend on how Nest orders providers within one. Being killed is safe too.
+- Nest and the AWS SDK are loaded with `import()`, so help and configuration mistakes do not wait for them.
+
+### Adding a cost rule
+
+1. Add the kind to `RESOURCE_KINDS` in `src/core/types.ts`, and teach `src/terraform/state.ts`, `src/aws/cloud.ts` and the zod
+   schemas in the store about it.
+   A rule for a kind that already exists does not need this step.
+2. Write a class in `src/analysis/rules`. Name every metric it reads or guards; nothing else is fetched. Throw `Refused` to leave
+   a resource alone. A second rule for a kind needs its own `order`; the largest saving wins, and `order` settles ties.
+
+   ```ts
+   @Injectable()
+   @CostRuleFor({ kind: 'elasticache' })
+   export class ElastiCacheRule implements CostRule {
+     readonly metrics: readonly MetricName[] = ['cpu_percent'];
+     constructor(@Inject(CATALOG) private readonly catalog: Catalog) {}
+     evaluate(input: CostRuleInput): Proposal { ... }
+   }
+   ```
+3. List it in the providers of `AnalysisModule`. The registry finds it by its decorator.
+4. Describe its limits and sources in [rules.md](rules.md).
+
+### Adding a state
+
+1. Add it and its exits to `LIFECYCLE` in `src/core/lifecycle.ts`.
+2. If it has exits, write a class in `src/changes/handlers` with `@HandlesState('...')` that implements `StateHandler`, and list it
+   in `ChangesModule`. Without one the process does not start.
+3. `handle` runs on every tick until the change moves, also after a crash halfway. Make each effect safe to repeat, open pull
+   requests only through `PullRequestService`, and move only through `ChangeRecorder`.
+4. Add the state to the crash scenarios in `test/changes`.
 
 ## Module map
 
-| Path | Exports | May import |
+`test/architecture.test.ts` checks that there are no circular imports and that the pure parts stay free of Nest.
+
+| Path | Holds | Nest |
 |---|---|---|
-| `src/core` | types and ports | nothing |
-| `src/hcl` | `parseHcl(path, text): HclFile` | nothing |
-| `src/terraform/state.ts` | `parseState(doc: unknown, fallbackRegion: string): ManagedResource[]` | core |
-| `src/terraform/trace.ts` | `planEdits(input: { files: FileSet; rootDir: string; varFiles: string[]; resources: ManagedResource[]; recommendations: Recommendation[] }): { plans: { recommendations: Recommendation[]; plan: PlannedEdit }[]; refusals: Refusal[] }` | core, hcl |
-| `src/terraform/edit.ts` | `applyEdits(files: FileSet, edits: SourceEdit[]): FileSet` (changed files only); `planRevert(base: FileSet, edits: SourceEdit[], head: FileSet): FileSet \| null` (null if the edited lines have since changed) | core |
-| `src/terraform/trace.ts` | also `resolveAttribute(source, resource, name): ResolvedValue`, used by the simulated apply | core, hcl |
-| `src/terraform/files.ts` | `isTerraformPath(path)`: files that can affect a configuration, including those we only detect | nothing |
-| `src/terraform/state-source.ts` | `FileStateSource(paths: string[])`, `S3StateSource(client, uris: string[])` | core |
-| `src/aws/catalog.ts` | `loadCatalog(path?: string): Catalog` | core |
-| `src/aws/cloud.ts` | `AwsCloud(config: { fallbackRegion: string })`, implements `Cloud` | core |
-| `src/analysis/evaluate.ts` | `METRICS: Record<ResourceKind, MetricName[]>`; `evaluate(input: { resource: ManagedResource; tags: Record<string, string>; series: Series[]; range: TimeRange; catalog: Catalog }): RuleResult` | core |
-| `src/analysis/judge.ts` | `judge(input: { guards: Guard[]; series: Series[]; deployedAt: number; now: number; soakMs: number; deadlineMs: number }): { verdict: 'healthy' \| 'regressed' \| 'waiting' \| 'inconclusive'; reason: string }` | core |
-| `src/change/store.ts` | `EngineStore`, the store port plus the bookkeeping the engine needs; `SqliteChangeStore(path: string)` implements it | core |
-| `src/change/engine.ts` | `ChangeEngine` with `scan(): Promise<void>` and `advance(): Promise<void>` | core, terraform, analysis |
-| `src/change/pr-text.ts` | `renderChangePr(change)`, `renderRevertPr(change)`: `{ title; body; commitMessage }` | core |
-| `src/github/forge.ts` | `GitHubForge(octokit, config: { owner; repo; baseBranch; rootDir })` implements `Forge` | core, terraform |
-| `src/local/forge.ts` | `LocalForge(dir)`, a read-only `Forge` over a directory | core, terraform |
-| `src/text` | diffs, three-way merge and terminal output | nothing |
-| `src/sim` | simulated `Cloud`, `Forge`, `Clock` and the demo | all |
-| `src/app` | config, Nest modules, HTTP API, CLI | all |
+| `src/core` | types, ports and their tokens, the lifecycle table, small shared helpers | no |
+| `src/hcl` | `parseHcl` | no |
+| `src/terraform` | `parseState`, `planEdits`, `applyEdits`, `planRevert`, `resolveAttribute`, all pure; state sources | module only |
+| `src/analysis` | rules, their registry, `CostAnalysisService`; `judge` is pure | yes |
+| `src/changes` | the workflow; pull request texts are pure | yes |
+| `src/events` | event classes, `DomainEvents`, the logging listener | yes |
+| `src/persistence` | `SqliteChangeStore` | module and shutdown hook |
+| `src/aws` | `AwsCloud`, the size and price catalog | modules only |
+| `src/github`, `src/local` | `GitHubForge`; `LocalForge`, read-only over a directory | modules only |
+| `src/configuration`, `src/clock` | settings, credentials, time | modules only |
+| `src/jobs`, `src/http` | the schedule; status page, API, events, health and metrics | yes |
+| `src/text` | diffs, three-way merge, terminal output | no |
+| `src/sim` | simulated account, repository, pipeline and clock; the demo | demo only |
+| `src/app`, `src/cli` | `AppModule` and `serve`; the command line and `scan` | yes |
 
 ## Simulation
 
-`src/sim` stands in for the world around the engine: an AWS account, a repository, a deploy pipeline and a clock. The engine
+`src/sim` stands in for the world around the workflow: an AWS account, a repository, a deploy pipeline and a clock. The workflow
 gets the same ports as in production and nothing else. Load is defined in absolute units (busy cores, GiB), so a smaller
 instance shows higher percentages because it is smaller, not because a script says so. The pretend `terraform apply` reads
 the merged source through the real parser and tracer.
 
 It cannot show that real CloudWatch data, provider behaviour or GitHub responses match our assumptions.
-
-## Application
-
-One NestJS process. `adapters.module.ts` is the only place that binds ports to implementations. Two jobs, `scan` and
-`advance`, run one at a time; one that comes due while the other runs waits for it. On shutdown the running job gets ten
-seconds, then the database closes. Being killed is safe too.

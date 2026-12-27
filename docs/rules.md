@@ -1,0 +1,179 @@
+# Rules
+
+What Terratrim looks for, the limits it applies, and why it leaves a resource alone. The code is in `src/analysis/rules`.
+
+| Rule | Applies to | Change |
+|---|---|---|
+| [EC2 right-sizing](#ec2-right-sizing) | `aws_instance` | one size down in the same family |
+| [EC2 newer generation](#ec2-newer-generation) | `aws_instance` | same size in a newer, cheaper family |
+| [RDS right-sizing](#rds-right-sizing) | `aws_db_instance` | one class down in the same family |
+| [gp2 to gp3](#gp2-to-gp3) | `aws_ebs_volume`, root volume of `aws_instance` | volume type, IOPS and throughput |
+
+## When several rules match
+
+A resource gets one change at a time, so that a regression has one cause.
+
+1. Every rule for the kind is asked. The largest monthly saving wins.
+2. On a tie the lowest `order` in `@CostRuleFor` wins. Two rules of one kind with the same order stop the process at start-up.
+3. If every rule refuses, the refusal of the lowest order is reported.
+4. While a change to a resource is unfinished, scans skip that resource. The other saving is found by a later scan.
+
+An instance and its root volume are two resources, as they are to AWS. Each can have its own change at the same time.
+
+## Data every rule needs
+
+| Check | Limit |
+|---|---|
+| History | at least 14 days |
+| Coverage of each metric it reads | at least 90% of the periods |
+| Price | known for the region, before and after, and lower after |
+
+"p99" ignores the busiest 1% of periods. "Peak" is the single worst period. A guard is a limit watched after deployment. It trips
+after 3 datapoints in a row.
+
+A resource tagged `terratrim:ignore = "true"` is left alone. For a root volume the tag can be on the volume or on its instance.
+
+## EC2 right-sizing
+
+`Ec2RightsizingRule`, order 0. The next size down keeps the ratio of memory to vCPU where the family allows it.
+
+| Measure | Limit on the smaller size | Guard |
+|---|---|---|
+| CPU | p99 70%, peak 90% | 1.1 times the projected peak, between 50% and 95% |
+| Memory | p99 80%, peak 90% | the same |
+| Network | peak 70% of the advertised bandwidth | 95% of it, not required |
+| Status checks | | any failure |
+
+Without a memory metric this rule refuses, because CPU alone cannot justify less memory. Burstable, local-disk, metal,
+accelerated, Spot and dedicated instances are refused too.
+
+## EC2 newer generation
+
+`Ec2GenerationRule`, order 1. The size, vCPU count and memory stay the same.
+
+| From | To | Saving in the shipped catalog |
+|---|---|---|
+| `m5` | `m6a` | 10%, in ap-south-1 45% |
+| `c5` | `c6a` | 10%, in eu-west-1 14.5%, in ap-south-1 45% |
+| `r5` | `r6a` | 10%, in ap-south-1 45% |
+
+CPU and network have the same limits and guards as for right-sizing, because the processor is a different one. No memory metric is
+needed. A size that the newer family does not have, such as `c5.9xlarge`, is refused.
+
+**Why these pairs are safe to suggest**
+
+- Both sides are x86-64. AWS requires the same architecture when the type changes. [1]
+- Both sides are Nitro. Nitro needs ENA and NVMe drivers in the image [1], and an instance that runs on `m5` has them. [2]
+- At every shared size, the newer family has at least the same baseline network and EBS bandwidth, network interfaces and
+  volume limit. [3] [4] [5] One figure is lower: baseline EBS IOPS of `c6a.large` (3600, `c5.large` has 4000).
+  The pull request says so.
+
+**What the pull request warns about**
+
+- The processor is AMD instead of Intel. There is no AVX-512, and software tuned or licensed for Intel needs a test. This is
+  general knowledge about these processors; we found no AWS page to cite for it.
+- Reserved Instances and EC2 Instance Savings Plans belong to one family. [6] With one of those the bill can go up.
+- `m6a`, `c6a` and `r6a` are Nitro v4. AWS recommends ENA Linux driver 2.2.9g or a recent kernel for them. On Windows, ENA
+  drivers up to 2.2.0 are not supported. [2]
+- A type may be missing in an Availability Zone. The AWS provider stops the instance before it changes the type.
+
+**Left out**
+
+| Move | Reason |
+|---|---|
+| `m4` to `m5`, `c4` to `c5`, `r4` to `r5` | Xen to Nitro. An image without ENA and NVMe drivers would not come back, and Terratrim cannot see inside it. |
+| `m5` to `m6i`, `r5` to `r6i` | Same price in every region of the catalog. |
+| `c5` to `c6i` | Same price, or 5% less in eu-west-1, where `c6a` is cheaper still. |
+| `m5` to `m7i`, `c5` to `c7i`, `r5` to `r7i` | 5% more expensive. The exception is `c7i` in eu-west-1, 0.2% cheaper. |
+| `m5` to `m7i-flex`, `c5` to `c7i-flex` | Below 0.5%, except `c7i-flex` in eu-west-1 (5%), where `c6a` is cheaper. Not worth a restart. |
+| `m5a`, `c5a`, `r5a` to `m6a`, `c6a`, `r6a` | From slightly dearer to at most 5% cheaper, mostly below 1%. |
+| `db.m5` to `db.m6i`, `db.r5` to `db.r6i`, `db.r4` to `db.r5` | Same price, apart from rounding. |
+| `db.m4` to `db.m5` or `db.m6i` | About 2%, and the newer class may need a newer engine version. |
+| x86 to Graviton | Never. The architecture differs, so the image and the software would have to change. |
+
+## RDS right-sizing
+
+`RdsRightsizingRule`. Engines: `mysql`, `postgres`, `mariadb`.
+
+| Measure | Limit on the smaller class | Guard |
+|---|---|---|
+| CPU | p99 70%, peak 90% | 1.1 times the projected peak, between 50% and 95% |
+| Freeable memory | the lowest value covers what is removed, plus 10% of the new size | half of what is projected to be left, at most that 10% |
+| Connections | peak 80% of the default `max_connections` | 95% of the default, only with a default parameter group, not required |
+| Read and write latency | | twice the usual level, at least 10 ms |
+
+The default `max_connections` follows the formulas of [7], with 90% of the memory counted as usable.
+
+## gp2 to gp3
+
+`Gp3MigrationRule`. Baseline gp3 has 3000 IOPS and 125 MiB/s. [8]
+
+| Setting | Value |
+|---|---|
+| IOPS and throughput | the observed peak plus 20%, but no more headroom than gp2 itself could deliver |
+| IOPS | at least 3000 and at least 4 per MiB/s; always written to the source |
+| Guards | the higher of the observed peak and 95% of what is provisioned |
+
+It is refused when the extra IOPS and throughput cost more than the lower storage price saves, and on Outposts.
+
+### Root volumes
+
+The root volume of an `aws_instance` is reported as `aws_instance.web.root_block_device[0]`. The edit goes into the block. Changes
+are listed as `type`, which is `volume_type` in the block.
+
+- The AWS provider changes the type, IOPS and throughput of a root volume in place, without replacing the instance. [9]
+- It sends only what differs from state. If the volume needs more than 3000 IOPS and state already holds that number, AWS would
+  not be told and would pick 3000. [10] Terratrim refuses.
+- There must be exactly one plain `root_block_device` block that sets `volume_type`. No block, no `volume_type`, a `dynamic` block
+  or a block on one line is refused.
+- The other tracing rules hold as well: shared values, `ignore_changes`, drift and readers of the block. If any instance of the
+  resource has no known root volume in state, all are refused.
+
+### `ebs_block_device` is left out
+
+In the provider's schema every setting of `ebs_block_device`, the volume type included, forces a new resource. [9] The one-line
+edit would destroy and recreate the instance. Use `aws_ebs_volume` with `aws_volume_attachment` for data volumes; those are covered.
+
+## Refusal codes
+
+| Code | Meaning |
+|---|---|
+| `already-right-sized` | Nothing smaller, newer or cheaper that fits the observed load. Also used for the opt-out tag. |
+| `insufficient-data` | Less than 14 days, or a metric is missing or covers less than 90%. |
+| `evaluation-failed` | Reading or judging the resource failed. Says nothing about the resource. The cause is in the log. |
+| `missing-memory-metric` | EC2 without a memory metric from the CloudWatch agent. |
+| `burstable` | CPU use of a `t` type depends on credits. |
+| `autoscaled` | An Auto Scaling group manages the instance. |
+| `local-storage` | The type has local disks, which a resize would change. |
+| `unsupported-engine` | An RDS engine other than MySQL, PostgreSQL and MariaDB. |
+| `unknown-type` | The type or volume size is missing from state, or the type is not in the catalog. |
+| `no-saving` | No price, not billed at the list price, not cheaper, or below `minMonthlySavingUsd`. |
+| `untraceable-expression` | The value comes from something Terratrim does not follow, or there is no safe place to add one. |
+| `remote-module` | The resource is in a module without a local source. |
+| `ignored-by-lifecycle` | `ignore_changes` covers the attribute. |
+| `drift` | Source and state disagree. |
+| `shared-source` | The same value feeds something that should not change. |
+| `parse-error` | A Terraform file could not be parsed. |
+
+## Limits
+
+- If the largest saving was closed or reverted by a person, scans keep choosing it and leave it out. The smaller saving of another
+  rule is not offered instead.
+- Two resources that share a value must get the same change. If one is idle and the other busy, their largest savings can differ
+  and both are refused, even if one rule would suit both.
+- Prices are the ones in `data/catalog.json`, for Linux on demand.
+
+## Sources
+
+Read on 28 December 2026.
+
+1. [Compatibility for changing the instance type](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/resize-limitations.html)
+2. [Instances built on the Nitro System](https://docs.aws.amazon.com/ec2/latest/instancetypes/ec2-nitro-instances.html)
+3. [General purpose specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/gp.html)
+4. [Compute optimized specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/co.html)
+5. [Memory optimized specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/mo.html)
+6. [Savings Plans](https://aws.amazon.com/savingsplans/compute-pricing/) (Reserved Instances: not checked again)
+7. [RDS quotas](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Limits.html) (not read again for this page)
+8. [General Purpose SSD volumes](https://docs.aws.amazon.com/ebs/latest/userguide/general-purpose.html)
+9. [AWS provider, `ec2_instance.go`](https://github.com/hashicorp/terraform-provider-aws/blob/main/internal/service/ec2/ec2_instance.go)
+10. [ModifyVolume](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifyVolume.html)
