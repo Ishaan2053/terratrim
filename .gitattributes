@@ -1,1 +1,2 @@
 * text=auto eol=lf
+test/hcl/fixtures/crlf-bom-unicode.tf -text
