@@ -1,0 +1,50 @@
+{
+  "name": "terratrim",
+  "version": "0.1.0",
+  "description": "Cuts AWS costs by fixing your Terraform, then checks that the cut was safe.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "terratrim": "dist/main.js"
+  },
+  "files": [
+    "dist",
+    "data",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@aws-sdk/client-cloudwatch": "^3.1197.0",
+    "@aws-sdk/client-ec2": "^3.1197.0",
+    "@aws-sdk/client-rds": "^3.1197.0",
+    "@aws-sdk/client-s3": "^3.1197.0",
+    "@nestjs/common": "^12.7.6",
+    "@nestjs/core": "^12.7.6",
+    "@nestjs/platform-express": "^12.7.6",
+    "@nestjs/schedule": "^12.0.5",
+    "@octokit/auth-app": "^8.3.1",
+    "@octokit/rest": "^22.0.1",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.12",
+    "@nestjs/testing": "^12.7.6",
+    "@types/node": "^26.6.12",
+    "aws-sdk-client-mock": "^4.1.0",
+    "fast-check": "^5.0.1",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
+}
