@@ -1,0 +1,155 @@
+import type { Catalog, InstanceSpec } from '../../core/ports.js';
+import { DAY_MS } from '../../core/time.js';
+import type { Evidence, Guard, ManagedResource, MetricName } from '../../core/types.js';
+import { type CostRuleInput, Refused } from '../cost-rule.js';
+
+/** Arithmetic that several rules share. Plain functions: nothing here needs injecting. */
+
+export const GIB = 1024 ** 3;
+/** The month length AWS uses in its own estimates. */
+export const HOURS_PER_MONTH = 730;
+
+/** Two weeks shows weekly cycles twice, so one odd weekend cannot decide. */
+const MIN_HISTORY_DAYS = 14;
+/** Some gaps are normal. More could hide the busy hours. */
+const MIN_COVERAGE = 0.9;
+/** Ignores the worst 1% of periods, so a deploy or reboot does not define sustained load. */
+const SUSTAINED_PERCENTILE = 0.99;
+
+/** Queueing delay climbs steeply above roughly 70% busy. */
+const MAX_SUSTAINED_CPU = 70;
+/** Even the single worst period must not saturate the smaller instance. */
+const MAX_PEAK_CPU = 90;
+/** Three in a row filters out single spikes. */
+const SUSTAINED_POINTS = 3;
+/** Growth allowed over the projected peak before we blame the change. */
+const GUARD_SLACK = 1.1;
+/** A wrong projection on a half-idle resource harms nobody, so do not revert for it. */
+const MIN_GUARD_PERCENT = 50;
+const MAX_GUARD_PERCENT = 95;
+
+/** This close to a hard limit, demand is probably being throttled. */
+export const SATURATED_SHARE = 0.95;
+
+export const LIST_PRICE_CAVEAT =
+  'The saving uses on-demand list prices. Reserved Instances, Savings Plans or negotiated discounts change it.';
+
+export function smallerInstance(
+  catalog: Catalog,
+  kind: 'ec2' | 'rds',
+  type: string | null,
+): { type: string; current: InstanceSpec; target: InstanceSpec } {
+  if (type === null) throw new Refused('unknown-type', 'The instance type is missing from state');
+  const lookup = (name: string) => (kind === 'ec2' ? catalog.ec2(name) : catalog.rds(name));
+  const current = lookup(type);
+  if (!current) throw new Refused('unknown-type', `${type} is not in the catalog`);
+  if (current.burstable) throw new Refused('burstable', `${type} is burstable, so its CPU use depends on credits`);
+  if (current.localStorage) throw new Refused('local-storage', `${type} has local disks, which a resize would change`);
+  const next = catalog.nextSmaller(kind, type);
+  if (next === null) {
+    throw new Refused(
+      'already-right-sized',
+      `${type} has no smaller size we can suggest: it is the smallest, metal or accelerated`,
+    );
+  }
+  const target = lookup(next);
+  if (!target) throw new Refused('unknown-type', `${next} is not in the catalog`);
+  return { type, current, target: { ...target, type: next } };
+}
+
+export function monthlySaving(before: number | null, after: number | null, units = 1): number {
+  if (before === null || after === null) throw new Refused('no-saving', 'No price for the current or the smaller size');
+  const saving = Math.round((before - after) * units * 100) / 100;
+  if (!(saving > 0)) throw new Refused('no-saving', 'The change would not lower the monthly cost');
+  return saving;
+}
+
+export interface Load {
+  min: number;
+  max: number;
+  sustained: number;
+  /** Highest level held for SUSTAINED_POINTS in a row. */
+  held: number;
+}
+
+export function load({ series, range }: CostRuleInput, metric: MetricName): Load {
+  if (range.to - range.from < MIN_HISTORY_DAYS * DAY_MS) {
+    throw new Refused('insufficient-data', `Needs at least ${MIN_HISTORY_DAYS} days of history`);
+  }
+  const found = series.find((s) => s.metric === metric);
+  if (!found) throw new Refused('insufficient-data', `No ${metric} data`);
+  const values = found.points
+    .filter((p) => p.t >= range.from && p.t < range.to && Number.isFinite(p.v))
+    .map((p) => p.v);
+  const expected = (range.to - range.from) / (found.periodSeconds * 1000);
+  const coverage = values.length / expected;
+  if (values.length === 0 || !(coverage >= MIN_COVERAGE)) {
+    throw new Refused(
+      'insufficient-data',
+      `${metric} covers ${Math.floor(coverage * 100)}% of the period, needs ${MIN_COVERAGE * 100}%`,
+    );
+  }
+  const sorted = values.toSorted((a, b) => a - b);
+  let held = sorted[0]!;
+  for (let i = 0; i + SUSTAINED_POINTS <= values.length; i++) {
+    held = Math.max(held, Math.min(...values.slice(i, i + SUSTAINED_POINTS)));
+  }
+  return {
+    min: sorted[0]!,
+    max: sorted.at(-1)!,
+    sustained: sorted[Math.ceil(sorted.length * SUSTAINED_PERCENTILE) - 1]!,
+    held,
+  };
+}
+
+export function projectCpu(input: CostRuleInput, current: InstanceSpec, target: InstanceSpec) {
+  const ratio = current.vcpu / target.vcpu;
+  return projectPercent('CPU', load(input, 'cpu_percent'), ratio, MAX_SUSTAINED_CPU, MAX_PEAK_CPU);
+}
+
+export function projectPercent(
+  label: string,
+  observed: Load,
+  ratio: number,
+  maxSustained: number,
+  maxPeak: number,
+): { peak: number; evidence: Evidence } {
+  const sustained = observed.sustained * ratio;
+  const peak = observed.max * ratio;
+  if (sustained > maxSustained || peak > maxPeak) {
+    throw new Refused(
+      'already-right-sized',
+      `${label} would reach p99 ${percent(sustained)} and peak ${percent(peak)}; the limits are ${maxSustained}% and ${maxPeak}%`,
+    );
+  }
+  return {
+    peak,
+    evidence: {
+      label,
+      observed: `p99 ${percent(observed.sustained)}, peak ${percent(observed.max)}`,
+      projected: `p99 ${percent(sustained)}, peak ${percent(peak)}`,
+      limit: `p99 ${maxSustained}%, peak ${maxPeak}%`,
+    },
+  };
+}
+
+export function guard(metric: MetricName, breachWhen: Guard['breachWhen'], threshold: number, required = true): Guard {
+  return { metric, breachWhen, threshold, sustainedPoints: SUSTAINED_POINTS, required };
+}
+
+/** Always above the projected peak, so the workload we already saw cannot trip it. */
+export function percentGuard(metric: MetricName, projectedPeak: number): Guard {
+  const threshold = Math.min(MAX_GUARD_PERCENT, Math.max(MIN_GUARD_PERCENT, projectedPeak * GUARD_SLACK));
+  return guard(metric, 'above', threshold);
+}
+
+export function text(resource: ManagedResource, attribute: string): string | null {
+  const value = resource.attributes[attribute];
+  return typeof value === 'string' && value !== '' ? value : null;
+}
+
+export const round = (value: number): string => String(Math.round(value * 10) / 10);
+export const percent = (value: number): string => `${round(value)}%`;
+export const gib = (bytes: number): string => `${round(bytes / GIB)} GiB`;
+export const gbps = (value: number): string => `${Number(value.toPrecision(3))} Gbps`;
+export const milliseconds = (seconds: number): string => `${round(seconds * 1000)} ms`;

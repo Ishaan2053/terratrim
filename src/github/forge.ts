@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { Octokit } from '@octokit/rest';
-import type { Forge, OpenPullRequest, PullRequest } from '../core/ports.js';
+import { BranchUnusableError, type Forge, type OpenPullRequest, type PullRequest } from '../core/ports.js';
 import type { FileSet } from '../core/types.js';
 import { isTerraformPath } from '../terraform/files.js';
 
@@ -35,6 +35,9 @@ export class ForgeError extends Error {
     super(message);
   }
 }
+
+/** A path that cannot be edited in the given tree. */
+class NotAFile extends ForgeError {}
 
 interface TreeEntry {
   path: string;
@@ -128,10 +131,18 @@ export class GitHubForge implements Forge {
     const existing = await this.findPullRequest(request.branch);
     if (existing) return existing;
 
-    const head = await this.branchHead(request.branch);
-    if (head) await this.verifyBranch(request, head);
-    else await this.createBranch(request);
-    return this.createPullRequest(request);
+    try {
+      const head = await this.branchHead(request.branch);
+      if (head) await this.verifyBranch(request, head);
+      else await this.createBranch(request);
+      return await this.createPullRequest(request);
+    } catch (error) {
+      if (!(error instanceof BranchUnusableError)) throw error;
+      // The caller will give up this branch for good, so be sure that the list was not just lagging.
+      const late = await this.awaitPullRequest(request.branch);
+      if (late) return late;
+      throw error;
+    }
   }
 
   async getPullRequest(number: number): Promise<PullRequest> {
@@ -190,15 +201,24 @@ export class GitHubForge implements Forge {
       if (!(error instanceof ForgeError)) throw error;
       const ambiguous = error.status === null || error.status >= 500;
       const duplicate = error.status === 422 && /already exists/i.test(error.message);
-      if (!ambiguous && !duplicate) throw error;
-      // The list can lag behind the write that made the pull request.
-      for (let i = 0; i < LOOKUPS; i++) {
-        if (i > 0) await this.options.sleep(1_000 * 2 ** (i - 1));
-        const existing = await this.findPullRequest(request.branch);
-        if (existing) return existing;
+      if (error.status === 422 && /no commits between/i.test(error.message)) {
+        throw new BranchUnusableError(`Branch ${request.branch} holds nothing that is not in the base branch already`);
       }
+      if (!ambiguous && !duplicate) throw error;
+      const existing = await this.awaitPullRequest(request.branch);
+      if (existing) return existing;
       throw error;
     }
+  }
+
+  /** Looks several times, because the list can lag behind the write that made the pull request. */
+  private async awaitPullRequest(branch: string): Promise<PullRequest | null> {
+    for (let i = 0; i < LOOKUPS; i++) {
+      if (i > 0) await this.options.sleep(1_000 * 2 ** (i - 1));
+      const existing = await this.findPullRequest(branch);
+      if (existing) return existing;
+    }
+    return null;
   }
 
   // ------------------------------------------------------------ branches
@@ -206,7 +226,7 @@ export class GitHubForge implements Forge {
   private async createBranch(request: OpenPullRequest): Promise<void> {
     const base = await this.commit(request.baseCommit);
     const tree = await this.writeTree(base.tree, request.files);
-    if (tree === base.tree) throw new ForgeError(`${request.branch} would not change any file`);
+    if (tree === base.tree) throw new BranchUnusableError(`${request.branch} would not change any file`);
 
     // No author or committer: GitHub then uses the token's owner or the App.
     const commit = await this.call('create the commit', WRITE_OBJECT, () =>
@@ -236,7 +256,7 @@ export class GitHubForge implements Forge {
    */
   private async verifyBranch(request: OpenPullRequest, head: string): Promise<void> {
     const refuse = (why: string) =>
-      new ForgeError(`Branch ${request.branch} already exists and ${why}. Delete it or open its pull request by hand.`);
+      new BranchUnusableError(`Branch ${request.branch} already exists without a pull request and ${why}`);
 
     const { tree, parents } = await this.commit(head);
     const parent = parents[0];
@@ -251,7 +271,14 @@ export class GitHubForge implements Forge {
       );
       if (status !== 'behind' && status !== 'identical') throw refuse('has other commits');
     }
-    const expected = await this.writeTree((await this.commit(parent)).tree, request.files);
+    let expected: string;
+    try {
+      expected = await this.writeTree((await this.commit(parent)).tree, request.files);
+    } catch (error) {
+      // The file we want to edit now did not exist when the branch was made.
+      if (error instanceof NotAFile) throw refuse('has different content');
+      throw error;
+    }
     if (tree !== expected) throw refuse('has different content');
   }
 
@@ -378,7 +405,7 @@ export class GitHubForge implements Forge {
       if (last || entry?.type !== 'tree') break;
       sha = entry.sha;
     }
-    throw new ForgeError(`${path} is not a regular file in the base commit`);
+    throw new NotAFile(`${path} is not a regular file in the base commit`);
   }
 
   // ------------------------------------------------------------ requests

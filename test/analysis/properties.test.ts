@@ -1,10 +1,11 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { evaluate } from '../../src/analysis/evaluate.js';
 import { judge } from '../../src/analysis/judge.js';
 import type { ManagedResource, MetricName, RuleResult, Series } from '../../src/core/types.js';
+import { createAnalysis } from '../support/analysis.js';
 import { catalog, DAY, EBS_PRICES, GIB, hourly, RANGE, resource, SPECS } from './fixtures.js';
 
+const analysis = await createAnalysis(catalog);
 const RUNS = { numRuns: 600 };
 
 interface Case {
@@ -70,7 +71,7 @@ const anyCase = fc.oneof(ec2Case, rdsCase, ebsCase);
 
 const toSeries = (c: Case): Series[] => c.loads.map((l) => hourly(l.metric, l.base, l.spikes));
 const run = (c: Case): RuleResult =>
-  evaluate({ resource: c.resource, tags: {}, series: toSeries(c), range: RANGE, catalog });
+  analysis.evaluate({ resource: c.resource, tags: {}, series: toSeries(c), range: RANGE });
 
 function heavier(c: Case, factors: number[]): Case {
   const loads = c.loads.map((l, i) => {

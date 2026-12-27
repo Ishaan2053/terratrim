@@ -1,9 +1,15 @@
-import { SqliteChangeStore } from '../change/store.js';
-import type { MetricName, Refusal } from '../core/types.js';
-import { type Change, type ChangeState, TERMINAL_STATES } from '../core/types.js';
+import { NestFactory } from '@nestjs/core';
+import { ChangeWorkflow } from '../changes/change-workflow.js';
+import { ScanService } from '../changes/scan.service.js';
+import { type ChangeState, TERMINAL_STATES } from '../core/lifecycle.js';
+import { CHANGE_STORE, type ChangeStore } from '../core/ports.js';
+import { DAY_MS, HOUR_MS } from '../core/time.js';
+import type { Change, MetricName, Refusal } from '../core/types.js';
+import { totalSaving, usd } from '../core/values.js';
 import { unifiedDiff } from '../text/diff.js';
-import { indent, type Paint, paintDiff, usd, wrap } from '../text/terminal.js';
-import { DAY_MS, HOUR_MS, loadShop, SimWorld } from './world.js';
+import { indent, type Paint, paintDiff, wrap } from '../text/terminal.js';
+import { DemoLog, DemoModule } from './demo.module.js';
+import { loadShop, SimWorld } from './world.js';
 
 const WIDTH = 100;
 const BUSY = 'aws_instance.api';
@@ -14,31 +20,25 @@ export interface DemoResult {
   verifiedMonthlyUsd: number;
 }
 
-/** Plays the whole story on a virtual clock. Only people and the deploy pipeline are scripted, never the engine. */
+/** Plays the whole story on a virtual clock. Only people and the deploy pipeline are scripted, never the workflow. */
 export async function runDemo(print: (line: string) => void, paint: Paint): Promise<DemoResult> {
   const world = new SimWorld(await loadShop());
-  const store = new SqliteChangeStore(':memory:');
-  const pending: string[] = [];
-  const failures: string[] = [];
-  const engine = world.engine(store, {
-    onEvent: (event) => {
-      if (event.kind === 'error') failures.push(event.message);
-      else if (event.kind === 'transition' && event.to !== 'proposed') {
-        pending.push(transition(event.to, event.reason, name(store.get(event.changeId)), paint));
-      }
-    },
+  const app = await NestFactory.createApplicationContext(DemoModule.forRoot(world), {
+    logger: false,
+    abortOnError: false,
   });
+  const scanner = app.get(ScanService);
+  const workflow = app.get(ChangeWorkflow);
+  const store = app.get<ChangeStore>(CHANGE_STORE);
+  const log = app.get(DemoLog);
 
-  const flush = () => {
-    for (const line of pending.splice(0)) print(`  ${stamp(world, paint)}  ${line}`);
-    // The engine reports a failed step and carries on. A demo in which something failed must not look fine.
-    if (failures[0] !== undefined) throw new Error(failures[0]);
-  };
   const say = (line: string) => print(`  ${stamp(world, paint)}  ${line}`);
   const heading = (text: string) => print(`\n${paint('bold', text)}`);
   const advance = async () => {
-    await engine.advance();
-    flush();
+    await workflow.advance();
+    for (const { changeId, to, reason } of log.take()) {
+      if (to !== 'proposed') say(transition(to, reason, name(store.get(changeId)), paint));
+    }
   };
   const busiest = async (metric: MetricName) => {
     const to = world.clock.now();
@@ -55,18 +55,17 @@ export async function runDemo(print: (line: string) => void, paint: Paint): Prom
     );
 
     heading(`1. Scan examples/shop: ${world.terraform.resources().length} resources, 21 days of metrics each`);
-    await engine.scan();
-    flush();
+    await scanner.scan();
+    log.take();
     print(`\n  ${paint('yellow', 'Left alone, with the reason')}`);
     for (const refusal of store.refusals()) print(refusalLines(refusal, paint));
 
     heading('2. Open a pull request for each finding');
-    await engine.advance();
-    pending.length = 0;
-    flush();
+    await workflow.advance();
+    log.take();
     const changes = store.list();
     for (const change of changes) print(pullRequest(change, world, change.prNumber!, paint));
-    const total = changes.reduce((sum, change) => sum + saving(change), 0);
+    const total = changes.reduce((sum, change) => sum + totalSaving(change.recommendations), 0);
     print(`\n  Estimated total: ${paint('green', `${usd(total)} a month`)} at on-demand list prices`);
 
     heading('3. People review and merge, and their own pipeline applies');
@@ -93,7 +92,7 @@ export async function runDemo(print: (line: string) => void, paint: Paint): Prom
         world.account.grow(world.resource(BUSY).id, GROWTH);
         say(paint('yellow', `Traffic to ${BUSY} grows by ${Math.round((GROWTH - 1) * 100)}%`));
       }
-      if ((world.clock.now() - world.start) % DAY_MS === 0) await engine.scan();
+      if ((world.clock.now() - world.start) % DAY_MS === 0) await scanner.scan();
       await advance();
 
       const revert = store.list({ states: ['revert_open'] })[0];
@@ -123,10 +122,12 @@ export async function runDemo(print: (line: string) => void, paint: Paint): Prom
     const finals = store.list();
     for (const change of finals) {
       const good = change.state === 'verified';
-      const amount = good ? `saves ${usd(saving(change))} a month` : 'back at its original size';
+      const amount = good ? `saves ${usd(totalSaving(change.recommendations))} a month` : 'back at its original size';
       print(`  ${paint(good ? 'green' : 'yellow', change.state.padEnd(9))} ${name(change).padEnd(48)} ${amount}`);
     }
-    const verified = finals.filter(({ state }) => state === 'verified').reduce((sum, c) => sum + saving(c), 0);
+    const verified = finals
+      .filter(({ state }) => state === 'verified')
+      .reduce((sum, c) => sum + totalSaving(c.recommendations), 0);
     print(`\n  Verified: ${paint('green', `${usd(verified)} a month`)}. One change did not hold up and was undone.`);
     print(`  ${paint('dim', 'All of this was simulated. To check your own Terraform: terratrim scan --help')}`);
     return {
@@ -134,7 +135,7 @@ export async function runDemo(print: (line: string) => void, paint: Paint): Prom
       verifiedMonthlyUsd: verified,
     };
   } finally {
-    store.close();
+    await app.close();
   }
 }
 
@@ -183,8 +184,4 @@ function name(change: Change | null): string {
   if (!change) return 'unknown';
   const [first = '', ...others] = change.plan.affected;
   return others.length > 0 ? `${first} +${others.length}` : first;
-}
-
-function saving(change: Change): number {
-  return change.recommendations.reduce((sum, item) => sum + item.monthlySavingUsd, 0);
 }

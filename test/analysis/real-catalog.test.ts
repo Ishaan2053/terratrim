@@ -1,20 +1,19 @@
 import { expect, it } from 'vitest';
-import { evaluate } from '../../src/analysis/evaluate.js';
-import { loadCatalog } from '../../src/aws/catalog.js';
+import { createAnalysis } from '../support/analysis.js';
 import { GIB, hourly, RANGE, resource } from './fixtures.js';
 
-it('works with the shipped catalog', () => {
-  const catalog = loadCatalog();
-  const common = { tags: {}, range: RANGE, catalog };
+it('works with the shipped catalog', async () => {
+  const analysis = await createAnalysis();
+  const common = { tags: {}, range: RANGE };
   const cpu = hourly('cpu_percent', 10);
   const results = [
-    evaluate({
+    analysis.evaluate({
       ...common,
       resource: resource('ec2', { instance_type: 'm5.xlarge' }),
       series: [cpu, hourly('memory_used_percent', 20), hourly('network_bytes_per_second', 1e6)],
     }),
     ...['postgres', 'mysql', 'mariadb'].map((engine) =>
-      evaluate({
+      analysis.evaluate({
         ...common,
         resource: resource('rds', { instance_class: 'db.m5.xlarge', engine }),
         series: [
@@ -26,7 +25,7 @@ it('works with the shipped catalog', () => {
         ],
       }),
     ),
-    evaluate({
+    analysis.evaluate({
       ...common,
       resource: resource('ebs', { type: 'gp2', size: 100 }),
       series: [hourly('volume_iops', 100), hourly('volume_throughput_mibps', 10)],

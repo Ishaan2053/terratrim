@@ -2,11 +2,13 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { EngineEvent } from '../../src/change/engine.js';
-import { SqliteChangeStore } from '../../src/change/store.js';
+import type { ChangeState } from '../../src/core/lifecycle.js';
 import type { Forge, OpenPullRequest } from '../../src/core/ports.js';
-import type { Change, ChangeState } from '../../src/core/types.js';
-import { DAY_MS, HOUR_MS, loadShop, type Shop, SimWorld } from '../../src/sim/world.js';
+import { DAY_MS, HOUR_MS } from '../../src/core/time.js';
+import type { Change } from '../../src/core/types.js';
+import { SqliteChangeStore } from '../../src/persistence/sqlite-change-store.js';
+import { loadShop, type Shop, SimWorld } from '../../src/sim/world.js';
+import { simulatedWorkflow } from '../support/workflow.js';
 
 const shop: Shop = await loadShop();
 const API = 'aws_instance.api';
@@ -145,8 +147,8 @@ function cooperate(world: SimWorld): void {
 describe('the workflow, end to end', { timeout: 60_000 }, () => {
   it('refuses five resources for five different reasons and leaves their source alone', async () => {
     const world = new SimWorld(shop);
-    const engine = world.engine(store);
-    await engine.scan();
+    const workflow = await simulatedWorkflow(world, store);
+    await workflow.scan();
     expect(Object.fromEntries(store.refusals().map(({ address, code }) => [address, code]))).toEqual({
       'aws_instance.bastion': 'burstable',
       'aws_instance.cache': 'already-right-sized',
@@ -154,7 +156,7 @@ describe('the workflow, end to end', { timeout: 60_000 }, () => {
       'aws_instance.legacy': 'ignored-by-lifecycle',
       'aws_instance.reports': 'untraceable-expression',
     });
-    await engine.advance();
+    await workflow.advance();
     const touched = world.repo.pulls.flatMap((pull) => [...pull.request.files.values()]).join();
     expect(touched).toContain('"m6i.2xlarge" : "m6i.large"');
     expect(world.repo.pulls).toHaveLength(4);
@@ -162,10 +164,10 @@ describe('the workflow, end to end', { timeout: 60_000 }, () => {
 
   it('verifies every change when the load stays the same', async () => {
     const world = new SimWorld(shop);
-    const engine = world.engine(store);
-    await engine.scan();
+    const workflow = await simulatedWorkflow(world, store);
+    await workflow.scan();
     for (let hour = 0; hour < 8 * 24; hour++) {
-      await engine.advance();
+      await workflow.advance();
       cooperate(world);
     }
     expect(store.list().map(({ state }) => state)).toEqual(['verified', 'verified', 'verified', 'verified']);
@@ -180,15 +182,52 @@ describe('the workflow, end to end', { timeout: 60_000 }, () => {
     expect(about('module.service["search"].aws_instance.this').recommendations).toHaveLength(2);
   });
 
+  it('carries a root volume to verified, too', async () => {
+    const type = 'aws_instance';
+    const root_block_device = [
+      { volume_id: 'vol-root', volume_type: 'gp2', volume_size: 500, iops: 1500, throughput: 0 },
+    ];
+    const attributes = { id: 'i-web', instance_type: 't3.large', root_block_device };
+    const resources = [{ mode: 'managed', type, name: 'web', instances: [{ attributes }] }];
+    const source = `resource "aws_instance" "web" {
+  instance_type = "t3.large"
+
+  root_block_device {
+    volume_type = "gp2"
+    volume_size = 500
+  }
+}
+`;
+    const volume = 'aws_instance.web.root_block_device[0]';
+    const world = new SimWorld(
+      { files: new Map([['main.tf', source]]), state: { version: 4, resources } },
+      {
+        load: {
+          'aws_instance.web': { kind: 'ec2', cores: 0.1, memoryGiB: 1, networkMbps: 1, agent: true },
+          [volume]: { kind: 'ebs', iops: 400, throughputMibps: 20 },
+        },
+      },
+    );
+    expect(world.terraform.apply()).toEqual([]);
+    const workflow = await simulatedWorkflow(world, store);
+    await workflow.scan();
+    for (let hour = 0; hour < 8 * 24; hour++) {
+      await workflow.advance();
+      cooperate(world);
+    }
+    expect(history(volume)).toEqual(['proposed', 'pr_open', 'merged', 'watching', 'verified']);
+    expect(world.resource(volume).attributes).toMatchObject({ type: 'gp3', iops: 3000, throughput: 125 });
+  });
+
   it('reverts only the change whose load outgrew it, and does not suggest it again', async () => {
     const world = new SimWorld(shop);
-    const engine = world.engine(store);
-    await engine.scan();
+    const workflow = await simulatedWorkflow(world, store);
+    await workflow.scan();
     const normal = await weeklyPeak(world, API);
     for (let hour = 0; hour < 12 * 24; hour++) {
       if (hour === 3 * 24) world.account.grow(world.resource(API).id, 1.6);
-      if (hour % 24 === 0) await engine.scan();
-      await engine.advance();
+      if (hour % 24 === 0) await workflow.scan();
+      await workflow.advance();
       cooperate(world);
     }
     expect(history(API)).toEqual(['proposed', 'pr_open', 'merged', 'watching', 'regressed', 'revert_open', 'reverted']);
@@ -205,10 +244,10 @@ describe('the workflow, end to end', { timeout: 60_000 }, () => {
 
   it('does not call a dead metric healthy', async () => {
     const world = new SimWorld(shop);
-    const engine = world.engine(store);
-    await engine.scan();
+    const workflow = await simulatedWorkflow(world, store);
+    await workflow.scan();
     for (let hour = 0; hour < 15 * 24; hour++) {
-      await engine.advance();
+      await workflow.advance();
       cooperate(world);
       if (hour === 24) world.account.stopAgent(world.resource(API).id);
     }
@@ -217,9 +256,9 @@ describe('the workflow, end to end', { timeout: 60_000 }, () => {
 
   it('opens nothing in a dry run', async () => {
     const world = new SimWorld(shop);
-    const engine = world.engine(store, { config: { dryRun: true } });
-    await engine.scan();
-    await engine.advance();
+    const workflow = await simulatedWorkflow(world, store, { options: { dryRun: true } });
+    await workflow.scan();
+    await workflow.advance();
     expect(store.list().map(({ state }) => state)).toEqual(['proposed', 'proposed', 'proposed', 'proposed']);
     expect(world.repo.pulls).toEqual([]);
   });
@@ -253,19 +292,18 @@ describe('crash and restart', { timeout: 60_000 }, () => {
     };
     const lost = new Set<string>();
     let disk = new SqliteChangeStore(path, { sync: false });
-    const events: EngineEvent[] = [];
-    const boot = () => world.engine(disk, { forge: losing, onEvent: (event) => events.push(event) });
-    let engine = boot();
-    await engine.scan();
+    const boot = () => simulatedWorkflow(world, disk, { forge: losing });
+    let workflow = await boot();
+    await workflow.scan();
     for (let hour = 0; hour < 10 * 24; hour++) {
       if (hour === 4 * 24) world.account.grow(world.resource(API).id, 1.6);
       const before = crashes;
-      await engine.advance();
+      await workflow.advance();
       cooperate(world);
       if (crashes > before) {
         disk.close();
         disk = new SqliteChangeStore(path, { sync: false });
-        engine = boot();
+        workflow = await boot();
       }
     }
     const states = disk.list().map(({ state }) => state);

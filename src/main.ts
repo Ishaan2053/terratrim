@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { runCli } from './app/cli.js';
+import { runCli } from './cli/cli.js';
 
 // Closing the pipe early, as `terratrim scan | head` does, is not an error.
 process.stdout.on('error', (error: NodeJS.ErrnoException) => {

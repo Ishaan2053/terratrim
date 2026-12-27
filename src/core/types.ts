@@ -1,6 +1,9 @@
+import type { ChangeState } from './lifecycle.js';
+
 /** Shared domain vocabulary. Pure types: nothing here may import NestJS, AWS or GitHub code. */
 
-export type ResourceKind = 'ec2' | 'rds' | 'ebs';
+export const RESOURCE_KINDS = ['ec2', 'rds', 'ebs'] as const;
+export type ResourceKind = (typeof RESOURCE_KINDS)[number];
 
 /** One live resource as recorded in Terraform state. */
 export interface ManagedResource {
@@ -63,22 +66,26 @@ export interface Refusal {
   detail: string;
 }
 
-export type RefusalCode =
-  | 'already-right-sized'
-  | 'insufficient-data'
-  | 'missing-memory-metric'
-  | 'burstable'
-  | 'autoscaled'
-  | 'local-storage'
-  | 'unsupported-engine'
-  | 'unknown-type'
-  | 'no-saving'
-  | 'untraceable-expression'
-  | 'remote-module'
-  | 'ignored-by-lifecycle'
-  | 'drift'
-  | 'shared-source'
-  | 'parse-error';
+export const REFUSAL_CODES = [
+  'already-right-sized',
+  'insufficient-data',
+  /** Something broke while looking at the resource, which says nothing about the resource itself. */
+  'evaluation-failed',
+  'missing-memory-metric',
+  'burstable',
+  'autoscaled',
+  'local-storage',
+  'unsupported-engine',
+  'unknown-type',
+  'no-saving',
+  'untraceable-expression',
+  'remote-module',
+  'ignored-by-lifecycle',
+  'drift',
+  'shared-source',
+  'parse-error',
+] as const;
+export type RefusalCode = (typeof REFUSAL_CODES)[number];
 
 export type RuleResult = { ok: true; recommendation: Recommendation } | { ok: false; refusal: Refusal };
 
@@ -146,42 +153,7 @@ export interface PlannedEdit {
   affected: string[];
 }
 
-export type TraceResult = { ok: true; plan: PlannedEdit } | { ok: false; refusal: Refusal };
-
-// ---------------------------------------------------------------- change lifecycle
-
-/**
- * proposed → pr_open → merged → watching → verified
- *                   ↘ closed            ↘ regressed → revert_open → reverted
- *                                                                 ↘ revert_closed
- * regressed → reverted (the source already has the old value) | superseded (someone resized it by hand)
- * merged | watching → superseded (someone changed the live value to something else)
- * merged → stalled (never deployed), watching → inconclusive (not enough data by the deadline)
- */
-export type ChangeState =
-  | 'proposed'
-  | 'pr_open'
-  | 'closed'
-  | 'merged'
-  | 'stalled'
-  | 'watching'
-  | 'verified'
-  | 'inconclusive'
-  | 'superseded'
-  | 'regressed'
-  | 'revert_open'
-  | 'reverted'
-  | 'revert_closed';
-
-export const TERMINAL_STATES: readonly ChangeState[] = [
-  'closed',
-  'stalled',
-  'verified',
-  'inconclusive',
-  'superseded',
-  'reverted',
-  'revert_closed',
-];
+// ---------------------------------------------------------------- changes
 
 export interface Change {
   /** Deterministic: hash of repo + sorted affected addresses + target changes + baseCommit. */

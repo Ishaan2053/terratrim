@@ -1,0 +1,38 @@
+import { DiscoveryService } from '@nestjs/core';
+import type {
+  ManagedResource,
+  MetricName,
+  Recommendation,
+  RefusalCode,
+  ResourceKind,
+  Series,
+  TimeRange,
+} from '../core/types.js';
+
+export interface CostRuleInput {
+  resource: ManagedResource;
+  series: Series[];
+  range: TimeRange;
+}
+
+export type Proposal = Omit<Recommendation, 'resource'>;
+
+/** Knows one way to make one kind of resource cheaper. Mark the class with `@CostRuleFor` and list it as a provider. */
+export interface CostRule {
+  /** Everything `evaluate` and the guards it returns may look at. Nothing else is fetched. */
+  readonly metrics: readonly MetricName[];
+  /** Throws `Refused` when the resource should be left alone. Any other error counts as a failure of the rule. */
+  evaluate(input: CostRuleInput): Proposal;
+}
+
+/** `order`, 0 by default, must differ between the rules of a kind. The lowest wins ties and explains refusals. */
+export const CostRuleFor = DiscoveryService.createDecorator<{ kind: ResourceKind; order?: number }>();
+
+export class Refused extends Error {
+  constructor(
+    readonly code: RefusalCode,
+    readonly detail: string,
+  ) {
+    super(detail);
+  }
+}

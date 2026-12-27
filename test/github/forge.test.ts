@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { OpenPullRequest } from '../../src/core/ports.js';
+import { BranchUnusableError, type OpenPullRequest } from '../../src/core/ports.js';
 import { createOctokit } from '../../src/github/auth.js';
 import { GitHubForge, type GitHubForgeOptions } from '../../src/github/forge.js';
-import { FakeGitHub } from './fake-github.js';
+import { FakeGitHub } from '../support/fake-github.js';
 
 const NOW = Date.UTC(2026, 0, 1);
 let hub: FakeGitHub;
@@ -275,6 +275,7 @@ describe('ensurePullRequest', () => {
       const head = hub.commit(hub.tree(files), [base]);
       hub.refs.set(BRANCH, head);
       await expect(forge().ensurePullRequest(request)).rejects.toThrow(message);
+      await expect(forge().ensurePullRequest(request)).rejects.toThrow(BranchUnusableError);
       expect(hub.refs.get(BRANCH)).toBe(head);
       expect(hub.pulls).toHaveLength(0);
     });
@@ -285,6 +286,31 @@ describe('ensurePullRequest', () => {
       hub.refs.set(BRANCH, head);
       await expect(forge().ensurePullRequest(request)).rejects.toThrow(/has other commits/);
       expect(hub.refs.get(BRANCH)).toBe(head);
+    });
+
+    it('a branch from before the file existed', async () => {
+      const old = hub.push('main', { 'live/other.tf': 'keep' });
+      hub.refs.set(BRANCH, hub.commit(hub.tree({ 'live/other.tf': 'new' }), [old]));
+      const baseCommit = hub.push('main', { 'live/other.tf': 'keep', 'live/new.tf': 'big' });
+      const files = new Map([['live/new.tf', 'small']]);
+      const answer = forge().ensurePullRequest({ ...request, baseCommit, files });
+      await expect(answer).rejects.toThrow(BranchUnusableError);
+    });
+
+    it('a branch that was already merged without a pull request', async () => {
+      hub.onBefore('POST', /pulls$/, () => ({ status: 403 }));
+      await expect(forge().ensurePullRequest(request)).rejects.toThrow();
+      hub.refs.set('main', hub.refs.get(BRANCH)!);
+      await expect(forge().ensurePullRequest(request)).rejects.toThrow(BranchUnusableError);
+      expect(hub.pulls).toHaveLength(0);
+    });
+
+    it('but only after making sure that no pull request is on its way', async () => {
+      hub.refs.set(BRANCH, hub.commit(hub.tree({ ...ours, ...rest, 'live/main.tf': 'theirs' }), [base]));
+      hub.addPull({ head: BRANCH });
+      hub.onBefore('GET', /pulls$/, () => ({ status: 200, body: [] }), 3);
+      expect((await forge().ensurePullRequest(request)).number).toBe(1);
+      expect(sleeps).toEqual([1000, 2000]);
     });
   });
 

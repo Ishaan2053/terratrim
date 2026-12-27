@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { evaluate, METRICS } from '../../src/analysis/evaluate.js';
 import type { ManagedResource, MetricName, Recommendation, Refusal, Series } from '../../src/core/types.js';
+import { createAnalysis } from '../support/analysis.js';
 import { catalog, GIB, HOUR, hourly, PERIODS, RANGE, resource } from './fixtures.js';
+
+const analysis = await createAnalysis(catalog);
 
 type Loads = Partial<Record<MetricName, number | Series | null>>;
 
@@ -22,7 +24,7 @@ function result(it: ManagedResource, loads: Loads = {}, tags: Record<string, str
     if (value === null) return [];
     return [typeof value === 'number' ? hourly(metric as MetricName, value) : value];
   });
-  return evaluate({ resource: it, tags, series, range, catalog });
+  return analysis.evaluate({ resource: it, tags, series, range });
 }
 function accepted(...args: Parameters<typeof result>): Recommendation {
   const r = result(...args);
@@ -50,7 +52,7 @@ describe('all kinds', () => {
   });
 
   it.each([ec2(), rds(), ebs(100)])('$kind is guarded only by metrics that are fetched', (it) => {
-    for (const guard of accepted(it).guards) expect(METRICS[it.kind]).toContain(guard.metric);
+    for (const guard of accepted(it).guards) expect(analysis.metricsFor(it.kind)).toContain(guard.metric);
   });
 
   it('refuses autoscaled resources', () => {

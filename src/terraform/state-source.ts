@@ -1,9 +1,31 @@
 import { readFile } from 'node:fs/promises';
-import { GetObjectCommand, type S3Client } from '@aws-sdk/client-s3';
+import { resolve } from 'node:path';
+import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import type { StateSource } from '../core/ports.js';
+import { codeOf } from '../core/values.js';
 
 // State holds secrets in plain text, and JSON.parse and SDK errors can quote their input. Errors from this file
 // therefore carry only a location and an error code, and never set `cause`.
+
+export interface StateLocations {
+  /** File paths and `s3://bucket/key` locations, in any mix. */
+  locations: string[];
+  /** Where relative paths start. */
+  cwd: string;
+  region: string;
+}
+
+export function createStateSource({ locations, cwd, region }: StateLocations): StateSource {
+  const remote = locations.filter((location) => location.startsWith('s3://'));
+  const local = locations.filter((location) => !location.startsWith('s3://')).map((path) => resolve(cwd, path));
+  const sources: StateSource[] = [];
+  if (local.length > 0) sources.push(new FileStateSource(local));
+  if (remote.length > 0) {
+    // The bucket may live in another region than the resources.
+    sources.push(new S3StateSource(new S3Client({ region, followRegionRedirects: true }), remote));
+  }
+  return { load: async () => (await Promise.all(sources.map((source) => source.load()))).flat() };
+}
 
 export class FileStateSource implements StateSource {
   private readonly paths: string[];
@@ -64,9 +86,4 @@ function parse(text: string, from: string): unknown {
   } catch {
     throw new Error(`Terraform state ${from} is not valid JSON`);
   }
-}
-
-function codeOf(error: unknown): string {
-  if (!(error instanceof Error)) return 'unknown error';
-  return 'code' in error && typeof error.code === 'string' ? error.code : error.name;
 }

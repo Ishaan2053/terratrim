@@ -1,15 +1,5 @@
-import type {
-  Change,
-  ChangeEvent,
-  ChangeState,
-  FileSet,
-  ManagedResource,
-  MetricName,
-  Refusal,
-  Series,
-  SourceEdit,
-  TimeRange,
-} from './types.js';
+import type { ChangeState } from './lifecycle.js';
+import type { Change, ChangeEvent, FileSet, ManagedResource, MetricName, Refusal, Series, TimeRange } from './types.js';
 
 /** Injection tokens. Always inject with an explicit `@Inject(TOKEN)`; we never rely on emitted type metadata. */
 export const CLOUD = Symbol('Cloud');
@@ -18,7 +8,6 @@ export const STATE_SOURCE = Symbol('StateSource');
 export const CHANGE_STORE = Symbol('ChangeStore');
 export const CATALOG = Symbol('Catalog');
 export const CLOCK = Symbol('Clock');
-export const CONFIG = Symbol('Config');
 
 export interface Clock {
   now(): number;
@@ -58,6 +47,14 @@ export interface OpenPullRequest {
   files: FileSet;
 }
 
+/**
+ * The branch has no pull request, in any state, and none can be opened from it: it holds something else, or nothing that
+ * is not in the base branch already. Only a different branch name can help.
+ */
+export class BranchUnusableError extends Error {
+  override readonly name = 'BranchUnusableError';
+}
+
 export interface Forge {
   /** Head commit of the configured base branch. */
   headCommit(): Promise<string>;
@@ -68,7 +65,8 @@ export interface Forge {
   readFiles(commit: string): Promise<FileSet>;
   /**
    * Idempotent on `branch`: if a PR (in any state) already exists for it, return that one.
-   * If only the branch exists (crash between steps), reuse it.
+   * If only the branch exists (crash between steps), reuse it if it holds exactly this request. Otherwise reject with
+   * `BranchUnusableError` and leave the branch as it is.
    */
   ensurePullRequest(request: OpenPullRequest): Promise<PullRequest>;
   getPullRequest(number: number): Promise<PullRequest>;
@@ -97,7 +95,45 @@ export interface ChangeStore {
   /** Exclusive, expiring lease so two processes never tick at once. */
   acquireLease(owner: string, now: number, ttlMs: number): boolean;
   releaseLease(owner: string): void;
+
+  // Bookkeeping that is not a lifecycle move.
+
+  /** Ids in the given states, oldest first. Unlike `list`, one unreadable row does not hide the others. */
+  ids(states: readonly ChangeState[]): string[];
+  /** Part of `ids`, starting behind `after`. The position stays valid if the change it came from moves or disappears. */
+  page(states: readonly ChangeState[], limit: number, after?: ChangePosition): ChangeIdPage;
+  /** Records that we are about to ask the forge for a pull request, so a restart knows one may already exist. */
+  markAttempt(id: string, state: ChangeState): boolean;
+  /** Whether the pull request for the current state may already exist. */
+  attempted(id: string): boolean;
+  /** How many branches were given up for the pull request of the current state. The branch name depends on it. */
+  abandonedBranches(id: string): number;
+  /**
+   * Gives up the current branch, which must be known to have no pull request, and so forgets the attempt. `abandoned` is
+   * the count it was based on: returns false, changing nothing, if that or the state has moved on.
+   */
+  abandonBranch(id: string, state: ChangeState, abandoned: number): boolean;
+  /** Swaps the plan of a change that is still `proposed`. The id, and so the branch, stays the same. */
+  replan(id: string, next: Replan, reason: string, at: number): boolean;
+  /** Updates the reason without moving. Returns false if nothing changed, so callers can announce it once. */
+  note(id: string, state: ChangeState, reason: string, at: number): boolean;
+  /** Forgets a `proposed` change that never reached the forge. */
+  withdraw(id: string): boolean;
 }
+
+/** A place in the order of `ids`. */
+export interface ChangePosition {
+  createdAt: number;
+  row: number;
+}
+
+export interface ChangeIdPage {
+  ids: string[];
+  /** Null if nothing follows. */
+  next: ChangePosition | null;
+}
+
+export type Replan = Pick<Change, 'baseCommit' | 'recommendations' | 'plan'>;
 
 export type ChangePatch = Partial<Pick<Change, 'prNumber' | 'mergeCommit' | 'deployedAt' | 'revertPrNumber'>>;
 
@@ -132,5 +168,3 @@ export interface EbsPrices {
   /** Per provisioned MiB/s-month above 125. */
   gp3ThroughputMonth: number;
 }
-
-export type { SourceEdit };

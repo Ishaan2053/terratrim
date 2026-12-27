@@ -2,19 +2,16 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadCatalog } from '../aws/catalog.js';
-import { ChangeEngine, type EngineConfig, type EngineEvent } from '../change/engine.js';
-import type { EngineStore } from '../change/store.js';
-import type { Catalog, Forge } from '../core/ports.js';
+import type { WorkflowOptions } from '../changes/changes.module-definition.js';
+import type { Catalog } from '../core/ports.js';
+import { DAY_MS } from '../core/time.js';
 import type { FileSet, ManagedResource } from '../core/types.js';
 import { readTerraformDir } from '../local/forge.js';
 import { parseState } from '../terraform/state.js';
 import { SimAccount, type Workload } from './account.js';
 import { VirtualClock } from './clock.js';
 import { SimRepo } from './repo.js';
-import { SimTerraform } from './terraform.js';
-
-export const HOUR_MS = 3_600_000;
-export const DAY_MS = 24 * HOUR_MS;
+import { SIZED, SimTerraform } from './terraform.js';
 
 // src/sim and dist/sim are equally deep, so this resolves from both.
 export const SHOP_DIR = fileURLToPath(new URL('../../examples/shop', import.meta.url));
@@ -54,7 +51,7 @@ export async function loadShop(): Promise<Shop> {
 }
 
 /** A shorter watch than the real default, so that the story fits on a screen. */
-export const SIM_CONFIG: EngineConfig = {
+export const SIM_OPTIONS: WorkflowOptions = {
   rootDir: '.',
   varFiles: [],
   fallbackRegion: 'us-east-1',
@@ -68,7 +65,7 @@ export const SIM_CONFIG: EngineConfig = {
   minMonthlySavingUsd: 5,
 };
 
-/** Everything around the engine: an AWS account, a repository, a deploy pipeline and a clock. */
+/** Everything around the workflow: an AWS account, a repository, a deploy pipeline and a clock. */
 export class SimWorld {
   readonly clock = new VirtualClock(START);
   readonly start = START;
@@ -93,29 +90,11 @@ export class SimWorld {
     if (!found) throw new Error(`No simulated resource ${address}`);
     return found;
   }
-
-  /** The engine gets ports only. Nothing here lets it look behind them. */
-  engine(
-    store: EngineStore,
-    options: { config?: Partial<EngineConfig>; onEvent?: (event: EngineEvent) => void; forge?: Forge } = {},
-  ): ChangeEngine {
-    return new ChangeEngine({
-      cloud: this.account.cloud,
-      forge: options.forge ?? this.repo.forge,
-      stateSource: this.terraform.stateSource,
-      store,
-      catalog: this.catalog,
-      clock: this.clock,
-      config: { ...SIM_CONFIG, ...options.config },
-      ...(options.onEvent ? { onEvent: options.onEvent } : {}),
-    });
-  }
 }
 
 function live({ kind, attributes }: ManagedResource): Record<string, string | number> {
-  const names = { ec2: ['instance_type'], rds: ['instance_class'], ebs: ['type', 'iops', 'throughput'] }[kind];
   return Object.fromEntries(
-    names.flatMap((name) => {
+    SIZED[kind].flatMap((name) => {
       const value = attributes[name];
       return typeof value === 'string' || typeof value === 'number' ? [[name, value]] : [];
     }),

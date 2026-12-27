@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { Forge, OpenPullRequest, PullRequest } from '../core/ports.js';
+import { BranchUnusableError, type Forge, type OpenPullRequest, type PullRequest } from '../core/ports.js';
 import type { FileSet } from '../core/types.js';
 import { merge3 } from '../text/diff.js';
 
@@ -13,7 +13,7 @@ export interface SimPullRequest extends PullRequest {
   request: OpenPullRequest;
 }
 
-/** A pretend GitHub repository. People act on it through these methods; the engine only gets `forge`. */
+/** A pretend GitHub repository. People act on it through these methods; the workflow only gets `forge`. */
 export class SimRepo {
   readonly #commits = new Map<string, Commit>();
   readonly #pulls: SimPullRequest[] = [];
@@ -84,7 +84,7 @@ export class SimRepo {
     for (const path of request.files.keys()) if (!base.has(path)) throw new Error(`${path} is not in the base commit`);
     this.#commit(request.baseCommit, new Map([...base, ...request.files]), request.commitMessage);
     if ([...request.files].every(([path, content]) => base.get(path) === content)) {
-      throw new Error(`${request.branch} would not change any file`);
+      throw new BranchUnusableError(`${request.branch} would not change any file`);
     }
     const number = this.#pulls.length + 1;
     const pull: SimPullRequest = {

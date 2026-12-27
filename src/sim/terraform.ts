@@ -1,15 +1,17 @@
 import { z } from 'zod';
 import type { StateSource } from '../core/ports.js';
-import type { ManagedResource } from '../core/types.js';
+import type { ManagedResource, ResourceKind } from '../core/types.js';
+import { nestedBlock, sourceName } from '../terraform/root-volume.js';
 import { parseState } from '../terraform/state.js';
 import { resolveAttribute } from '../terraform/trace.js';
 import type { SimAccount } from './account.js';
 import type { SimRepo } from './repo.js';
 
-const SIZED: Record<ManagedResource['type'], string[]> = {
-  aws_instance: ['instance_type'],
-  aws_db_instance: ['instance_class'],
-  aws_ebs_volume: ['type', 'iops', 'throughput'],
+/** By kind and not by type, because a root volume is part of an `aws_instance`. */
+export const SIZED: Readonly<Record<ResourceKind, readonly string[]>> = {
+  ec2: ['instance_type'],
+  rds: ['instance_class'],
+  ebs: ['type', 'iops', 'throughput'],
 };
 
 const stateDocument = z.looseObject({
@@ -49,39 +51,48 @@ export class SimTerraform {
     for (const resource of this.resources()) {
       const recorded = this.#attributes(resource);
       const changes: Record<string, string | number> = {};
-      for (const name of SIZED[resource.type]) {
+      for (const name of SIZED[resource.kind]) {
         const wanted = resolveAttribute({ files: repo.files, rootDir, varFiles }, resource, name);
+        const key = sourceName(resource, name);
         // An expression we cannot follow is one that nobody edited, so the resource stays as it is.
         if (wanted.kind === 'unknown') continue;
-        const type = String(changes['type'] ?? recorded['type']);
-        const value = wanted.kind === 'value' ? wanted.value : computed(name, type, recorded);
-        if (value === undefined || String(value) === String(recorded[name])) continue;
+        const type = String(changes['type'] ?? recorded[sourceName(resource, 'type')]);
+        const value =
+          wanted.kind === 'value' ? wanted.value : computed(name, type, Number(recorded[sourceName(resource, 'size')]));
+        if (value === undefined || String(value) === String(recorded[key])) continue;
         changes[name] = value;
-        log.push(`${resource.address}: ${name} ${recorded[name]} -> ${value}`);
+        log.push(`${resource.address}: ${name} ${recorded[key]} -> ${value}`);
       }
       if (Object.keys(changes).length === 0) continue;
       this.account.resize(resource.id, changes);
-      Object.assign(recorded, changes);
+      for (const [name, value] of Object.entries(changes)) recorded[sourceName(resource, name)] = value;
     }
     return log;
   }
 
   #attributes(resource: ManagedResource): Attributes {
+    const block = nestedBlock(resource);
     for (const entry of this.#document.resources) {
       if (entry.type !== resource.type) continue;
-      const found = entry.instances.find(({ attributes }) =>
-        [attributes['id'], attributes['identifier']].includes(resource.id),
-      );
-      if (found) return found.attributes;
+      for (const { attributes } of entry.instances) {
+        const own = block === null ? attributes : firstBlock(attributes[block]);
+        if (own && [own['id'], own['identifier'], own['volume_id']].includes(resource.id)) return own;
+      }
     }
     throw new Error(`${resource.address} is not in the state`);
   }
 }
 
+/** The object in the document itself and not a parsed copy, because applying writes to it. */
+function firstBlock(blocks: unknown): Attributes | undefined {
+  const first: unknown = Array.isArray(blocks) ? blocks[0] : undefined;
+  return typeof first === 'object' && first !== null ? (first as Attributes) : undefined;
+}
+
 /** What AWS picks when the source leaves a volume setting out. */
-function computed(name: string, type: string, recorded: Attributes): number | undefined {
+function computed(name: string, type: string, size: number): number | undefined {
   if (name === 'iops') {
-    return type === 'gp3' ? 3000 : Math.min(16_000, Math.max(100, 3 * Number(recorded['size'])));
+    return type === 'gp3' ? 3000 : Math.min(16_000, Math.max(100, 3 * size));
   }
   if (name === 'throughput') return type === 'gp3' ? 125 : 0;
   return undefined;

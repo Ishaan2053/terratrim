@@ -4,11 +4,13 @@ import { join } from 'node:path';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { serve } from '../../src/app/serve.js';
+import { loadServiceSettings } from '../../src/configuration/config.js';
 import { loadShop, SHOP_DIR, SimWorld } from '../../src/sim/world.js';
-import { FakeGitHub } from '../github/fake-github.js';
-import { FakeAws } from './fake-aws.js';
+import { FakeAws } from '../support/fake-aws.js';
+import { FakeGitHub } from '../support/fake-github.js';
 
 const shop = await loadShop();
+const boot = (variables: Record<string, string>) => serve(loadServiceSettings(variables, dir), dir);
 const hub = new FakeGitHub();
 let aws: FakeAws;
 let dir: string;
@@ -64,14 +66,16 @@ const settled = (app: NestExpressApplication) =>
 it('goes from real GitHub and AWS requests to pull requests, and repeats none after a restart', {
   timeout: 60_000,
 }, async () => {
-  let app = await serve(env, dir);
+  let app = await boot(env);
   await settled(app);
   expect(hub.pulls).toEqual([]);
   expect(log).toContain('Dry run');
+  // The very first scan starts while the application does, and its events must not be lost.
+  expect(log.match(/new -> proposed/g)).toHaveLength(4);
   await app.close();
 
   // The findings of the dry run are still in the database, and turning it off opens them, up to the limit.
-  app = await serve({ ...env, TERRATRIM_DRY_RUN: 'false' }, dir);
+  app = await boot({ ...env, TERRATRIM_DRY_RUN: 'false' });
   await settled(app);
   expect(hub.pulls.map(({ title }) => title)).toEqual([
     'Resize aws_db_instance.orders to db.r6g.large (saves about $327.77/month)',
@@ -84,7 +88,7 @@ it('goes from real GitHub and AWS requests to pull requests, and repeats none af
   expect(branch['locals.tf']).toBe(before['locals.tf']!.replace('c6i.4xlarge', 'c6i.2xlarge'));
   await app.close();
 
-  app = await serve({ ...env, TERRATRIM_DRY_RUN: 'false' }, dir);
+  app = await boot({ ...env, TERRATRIM_DRY_RUN: 'false' });
   await settled(app);
   await app.close();
   expect(hub.pulls).toHaveLength(3);
@@ -93,7 +97,7 @@ it('goes from real GitHub and AWS requests to pull requests, and repeats none af
 });
 
 it('warns when it can be reached from elsewhere', async () => {
-  const app = await serve({ ...env, TERRATRIM_HOST: '0.0.0.0' }, dir);
+  const app = await boot({ ...env, TERRATRIM_HOST: '0.0.0.0' });
   await settled(app);
   await app.close();
   expect(log).toContain('There is no login');

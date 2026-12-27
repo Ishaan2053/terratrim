@@ -54,10 +54,6 @@ export function paintDiff(diff: string, paint: Paint): string {
     .join('\n');
 }
 
-export function usd(amount: number): string {
-  return `$${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-}
-
 export function indent(text: string, by: string): string {
   return text.replace(/^(?=.)/gm, by);
 }

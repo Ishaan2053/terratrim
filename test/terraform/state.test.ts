@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { parseState } from '../../src/terraform/state.js';
 
@@ -80,7 +80,10 @@ describe('parseState', () => {
   });
 
   it('keeps every attribute the rules read', () => {
-    const rules = readFileSync(new URL('../../src/analysis/evaluate.ts', import.meta.url), 'utf8');
+    const dir = new URL('../../src/analysis/rules/', import.meta.url);
+    const rules = readdirSync(dir)
+      .map((file) => readFileSync(new URL(file, dir), 'utf8'))
+      .join();
     const read = [...rules.matchAll(/(?:text\(resource, |attributes\[)'(\w+)'/g)].map((m) => m[1]!);
     expect(read.length).toBeGreaterThan(8);
     const attributes = { id: 'x', ...Object.fromEntries(read.map((name) => [name, 'v'])) };

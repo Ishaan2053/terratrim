@@ -14,6 +14,7 @@ import type { Attribute, Block, Body, Expression, HclFile } from '../hcl/ast.js'
 import { HclSyntaxError } from '../hcl/ast.js';
 import { parseHcl } from '../hcl/index.js';
 import { applyEdits } from './edit.js';
+import { nestedBlock, ROOT_BLOCK, sourceName } from './root-volume.js';
 
 export interface PlanInput {
   files: FileSet;
@@ -79,10 +80,10 @@ export function resolveAttribute(
 ): ResolvedValue {
   const literal = attempt(() => {
     const config = new Config(source.files, source.rootDir, source.varFiles);
-    const { scope, file, node } = findBlock(config, resource);
-    rejectIgnored(file, node, [{ attribute: name, from: null, to: '' }]);
-    const attribute = attributeOf(node, name);
-    return attribute ? config.resolve(scope, file, node, attribute) : null;
+    const place = findPlace(config, resource);
+    rejectIgnored(place, [name]);
+    const attribute = attributeOf(place.node, sourceName(resource, name));
+    return attribute ? config.resolve(place, attribute) : null;
   });
   if (literal instanceof Refused) {
     return {
@@ -137,11 +138,18 @@ interface Scope {
   children: Map<string, Scope>;
 }
 
+/** Where the attributes of a resource are written: its block, or a block nested in it. */
+interface Place extends Located<Block> {
+  scope: Scope;
+  resource: Block;
+  nested: string | null;
+}
+
 type Named = 'var' | 'local';
 
 /** The place in source that holds a value, independent of how many scopes read it. */
 type Holder =
-  | { kind: 'attribute'; dir: string; type: string; name: string; attribute: string }
+  | { kind: 'attribute'; dir: string; type: string; name: string; nested: string | null; attribute: string }
   | { kind: 'local'; dir: string; name: string }
   | { kind: 'argument'; dir: string; call: string; name: string }
   | { kind: 'default'; dir: string; name: string }
@@ -280,15 +288,15 @@ class Config {
     return module;
   }
 
-  /** Follows an attribute of a resource block to the literal behind it. */
-  resolve(scope: Scope, file: HclFile, block: Block, attribute: Attribute): Literal {
-    const [type = '', name = ''] = block.labels;
+  /** Follows an attribute of a resource to the literal behind it. */
+  resolve({ scope, file, resource, nested }: Place, attribute: Attribute): Literal {
+    const [type = '', name = ''] = resource.labels;
     let step: Setting = {
       value: attribute.value,
       file,
       scope,
-      holder: { kind: 'attribute', dir: scope.dir, type, name, attribute: attribute.name },
-      hop: hop(file, attribute, scope, `${type}.${name}.${attribute.name}`),
+      holder: { kind: 'attribute', dir: scope.dir, type, name, nested, attribute: attribute.name },
+      hop: hop(file, attribute, scope, [type, name, ...(nested ? [nested] : []), attribute.name].join('.')),
     };
     const hops = [step.hop];
     const seen = new Set<Expression>();
@@ -433,20 +441,22 @@ class Config {
       for (const file of this.dir(scope.dir).files) {
         for (const { attribute, blocks } of attributesIn(file.body)) {
           if (!attribute.value.references.some((r) => r.path[0] === kind && r.path[1] === name)) continue;
-          const block = blocks.length === 1 ? blocks[0] : undefined;
+          const [block, inner] = blocks;
+          const nested = inner?.type ?? null;
+          const deep = blocks.length > 2 || (nested !== null && (nested !== ROOT_BLOCK || !isInstance(block)));
           const lost = () =>
             new Refused(
               'shared-source',
               `${kind}.${name} is also used at ${at(file, attribute)}, which is not tracked`,
             );
-          if (!block || !plainName(attribute.value)) throw lost();
+          if (!block || deep || !plainName(attribute.value)) throw lost();
           const [first = '', second = ''] = block.labels;
           if (block.type === 'locals') {
             queue.push({ scope, kind: 'local', name: attribute.name });
           } else if (block.type === 'module' && !MODULE_META.has(attribute.name) && scope.children.has(first)) {
             queue.push({ scope: this.child(scope, first), kind: 'var', name: attribute.name });
           } else if (block.type === 'resource' && EDITABLE.has(first)) {
-            found.push({ scope, type: first, name: second, attribute: attribute.name });
+            found.push({ scope, type: first, name: second, nested, attribute: attribute.name });
           } else {
             throw lost();
           }
@@ -458,7 +468,8 @@ class Config {
   }
 
   /** `other = aws_instance.web.instance_type` or `replace_triggered_by` would react to the edit too. */
-  private rejectReaders({ scope, type, name, attribute: changed }: Consumer): void {
+  private rejectReaders({ scope, type, name, nested, attribute }: Consumer): void {
+    const changed = nested ?? attribute;
     for (const file of this.dir(scope.dir).files) {
       for (const { attribute, blocks } of attributesIn(file.body)) {
         if (attribute.name === 'depends_on' || ADDRESS_ONLY.has(blocks[0]?.type ?? '')) continue;
@@ -505,6 +516,7 @@ interface Consumer {
   scope: Scope;
   type: string;
   name: string;
+  nested: string | null;
   attribute: string;
 }
 
@@ -542,25 +554,30 @@ class Planner {
 
   draft(recommendation: Recommendation): Draft {
     const { resource, changes } = recommendation;
-    const { scope, file, node: block } = findBlock(this.config, resource);
-    rejectIgnored(file, block, changes);
+    const place = findPlace(this.config, resource);
+    const { scope, file, node: block, nested } = place;
+    rejectIgnored(
+      place,
+      changes.map((change) => change.attribute),
+    );
 
     const draft: Draft = { recommendation, edits: [], insertions: [], hops: [], affected: [] };
     const missing: AttributeChange[] = [];
     let anchor: Attribute | null = null;
     for (const change of changes) {
-      const attribute = attributeOf(block, change.attribute);
+      const name = sourceName(resource, change.attribute);
+      const attribute = attributeOf(block, name);
       if (!attribute) {
         if (change.from === null) missing.push(change);
         else {
           throw new Refused(
             'untraceable-expression',
-            `${change.attribute} is not set in the resource block at ${at(file, block)}`,
+            `${name} is not set in the ${nested ?? 'resource'} block at ${at(file, block)}`,
           );
         }
         continue;
       }
-      const literal = this.config.resolve(scope, file, block, attribute);
+      const literal = this.config.resolve(place, attribute);
       draft.hops.push(...literal.hops);
       if (change.from !== null && !anchor && literal.holder.kind === 'attribute') anchor = attribute;
       if (!needsEdit(resource, change, literal)) continue;
@@ -570,17 +587,19 @@ class Planner {
     }
 
     if (missing.length > 0) {
-      const names = missing.map((change) => change.attribute).join(' and ');
+      const added = missing.map((change) => ({ change, name: sourceName(resource, change.attribute) }));
+      const names = added.map(({ name }) => name).join(' and ');
       if (!anchor) {
         throw new Refused(
           'untraceable-expression',
           `${names} would have to be added at ${at(file, block)}, but the value it belongs with is set elsewhere`,
         );
       }
-      this.insert(draft, file, anchor, missing);
-      for (const change of missing) {
+      const attributes = added.map(({ change, name }) => ({ name, value: render(change.to, 'null') }));
+      this.insert(draft, file, anchor, attributes);
+      for (const { change, name: attribute } of added) {
         const { type, name } = resource;
-        this.follow(draft, { kind: 'attribute', dir: scope.dir, type, name, attribute: change.attribute }, change);
+        this.follow(draft, { kind: 'attribute', dir: scope.dir, type, name, nested, attribute }, change);
       }
     }
     if (draft.edits.length === 0)
@@ -588,7 +607,7 @@ class Planner {
     return draft;
   }
 
-  private insert(draft: Draft, file: HclFile, anchor: Attribute, changes: AttributeChange[]): void {
+  private insert(draft: Draft, file: HclFile, anchor: Attribute, attributes: Insertion['attributes']): void {
     const { text } = file;
     const lineStart = text.lastIndexOf('\n', anchor.nameRange.start - 1) + 1;
     const indent = text.slice(lineStart, anchor.nameRange.start);
@@ -601,7 +620,6 @@ class Planner {
     // Line up with the anchor's equals sign, as terraform fmt would when the name is short enough.
     const column = (/^[ \t]*(?==)/.exec(text.slice(anchor.nameRange.end))?.[0].length ?? 1) - 1;
     const width = anchor.name.length + Math.max(column, 0);
-    const attributes = changes.map((change) => ({ name: change.attribute, value: render(change.to, 'null') }));
     const lines = attributes.map(
       ({ name, value }) => `${crlf ? '\r\n' : '\n'}${indent}${name.padEnd(width)} = ${value}`,
     );
@@ -612,20 +630,22 @@ class Planner {
   /** Requires everything fed by `holder` to want the same change, and records it as affected. */
   private follow(draft: Draft, holder: Holder, change: AttributeChange): void {
     const disagree: string[] = [];
-    for (const { scope, type, name, attribute } of this.config.consumers(holder)) {
-      const instances = [...this.resources.values()].filter(
+    for (const { scope, type, name, nested, attribute } of this.config.consumers(holder)) {
+      const described = [...this.resources.values()].filter(
         (r) => r.type === type && r.name === name && samePath(r.modulePath, scope.path),
       );
-      if (instances.length === 0) {
+      const instances = described.filter((r) => nestedBlock(r) === nested);
+      // State can list an instance without saying which volume is its root. The edit would change that one unseen.
+      if (instances.length === 0 || instances.length < described.length - instances.length) {
         throw new Refused(
           'shared-source',
-          `${[...scope.path.map((m) => `module.${m}`), type, name].join('.')} uses the same value but is not in state`,
+          `${[...scope.path.map((m) => `module.${m}`), type, name, ...(nested ? [nested] : [])].join('.')} uses the same value but is not in state`,
         );
       }
       for (const instance of instances) {
         const wanted = this.recommendations
           .get(keyOf(instance))
-          ?.changes.find((candidate) => candidate.attribute === attribute);
+          ?.changes.find((candidate) => sourceName(instance, candidate.attribute) === attribute);
         if (wanted && sameValue(wanted.to, change.to)) draft.affected.push(instance);
         else disagree.push(instance.address);
       }
@@ -639,21 +659,35 @@ class Planner {
   }
 }
 
-function findBlock(config: Config, resource: ManagedResource): Located<Block> & { scope: Scope } {
+function findPlace(config: Config, resource: ManagedResource): Place {
   let scope = config.root;
   for (const name of resource.modulePath) scope = config.child(scope, name);
   const found = config.dir(scope.dir).resources.get(`${resource.type}.${resource.name}`);
   if (!found) throw new Refused('drift', `${resource.address} is in state but not in ${scope.dir}`);
-  return { ...found, scope };
+  const nested = nestedBlock(resource);
+  if (nested === null) return { ...found, scope, resource: found.node, nested };
+  const { file, node } = found;
+  const blocks = node.body.blocks.filter(
+    (block) => block.type === nested || (block.type === 'dynamic' && block.labels[0] === nested),
+  );
+  const [block] = blocks;
+  if (!block || blocks.length > 1 || block.type !== nested) {
+    throw new Refused(
+      'untraceable-expression',
+      `No single, plain ${nested} block in the resource at ${at(file, node)}`,
+    );
+  }
+  return { scope, file, node: block, resource: node, nested };
 }
 
-function rejectIgnored(file: HclFile, block: Block, changes: AttributeChange[]): void {
-  for (const lifecycle of block.body.blocks.filter((b) => b.type === 'lifecycle')) {
+function rejectIgnored({ file, resource, nested }: Place, attributes: string[]): void {
+  const changed = nested === null ? attributes : [nested];
+  for (const lifecycle of resource.body.blocks.filter((b) => b.type === 'lifecycle')) {
     const ignored = attributeOf(lifecycle, 'ignore_changes');
     if (!ignored) continue;
     const items = ignored.value.kind === 'tuple' ? ignored.value.items : [ignored.value];
     const names = items.map(({ range }) => /^"?([\w-]+|\*)/.exec(file.text.slice(range.start, range.end))?.[1] ?? '*');
-    const hit = names.find((name) => name === 'all' || name === '*' || changes.some((c) => c.attribute === name));
+    const hit = names.find((name) => name === 'all' || name === '*' || changed.includes(name));
     if (hit !== undefined) {
       throw new Refused('ignored-by-lifecycle', `Terraform ignores changes to ${hit} at ${at(file, ignored)}`);
     }
@@ -732,12 +766,13 @@ function verify(config: Config, input: PlanInput, group: Draft[], edits: SourceE
   const fail = (what: string) => new Refused('untraceable-expression', `The edit could not be verified: ${what}`);
 
   for (const { recommendation } of group) {
-    const { scope, file, node } = findBlock(next, recommendation.resource);
+    const { resource } = recommendation;
+    const place = findPlace(next, resource);
     for (const change of recommendation.changes) {
-      const attribute = attributeOf(node, change.attribute);
-      const literal = attribute && next.resolve(scope, file, node, attribute);
+      const attribute = attributeOf(place.node, sourceName(resource, change.attribute));
+      const literal = attribute && next.resolve(place, attribute);
       if (!literal || literal.value.kind === 'null' || !sameValue(literal.value.value, change.to)) {
-        throw fail(`${recommendation.resource.address} does not end up with ${change.attribute} = ${change.to}`);
+        throw fail(`${resource.address} does not end up with ${change.attribute} = ${change.to}`);
       }
     }
   }
@@ -779,6 +814,10 @@ function plainName(value: Expression): { kind: Named; name: string } | null {
   const [kind, name, ...rest] = value.reference.path;
   if ((kind !== 'var' && kind !== 'local') || name === undefined || rest.length > 0) return null;
   return { kind, name };
+}
+
+function isInstance(block: Block | undefined): boolean {
+  return block?.type === 'resource' && block.labels[0] === 'aws_instance';
 }
 
 /** The attribute a resource reference reads: `aws_instance.web[0].id` -> `id`. Null for the whole object. */

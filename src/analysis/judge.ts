@@ -1,3 +1,4 @@
+import { MINUTE_MS } from '../core/time.js';
 import type { DataPoint, Guard, Series } from '../core/types.js';
 
 export interface JudgeInput {
@@ -14,7 +15,6 @@ export interface Judgement {
   reason: string;
 }
 
-const MINUTE_MS = 60_000;
 /** Boot, cache warm-up and failover make the first minutes unrepresentative. */
 const SETTLE_MS = 15 * MINUTE_MS;
 /** A shortened watch must not spend most of its time settling. */
@@ -26,6 +26,10 @@ const FRESH_PERIODS = 3;
 const MIN_FRESH_MS = 15 * MINUTE_MS;
 /** Allows timestamp jitter, but not one missing datapoint. */
 const MAX_STEP_PERIODS = 1.5;
+
+/** Injected as a value, so that workflow tests can script the outcome of a watch. */
+export const JUDGE = Symbol('Judge');
+export type Judge = (input: JudgeInput) => Judgement;
 
 export function judge(input: JudgeInput): Judgement {
   const { guards, now, deployedAt, soakMs, deadlineMs } = input;

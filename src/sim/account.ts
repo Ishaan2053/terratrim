@@ -1,4 +1,5 @@
 import type { Catalog, Clock, Cloud, InstanceSpec } from '../core/ports.js';
+import { HOUR_MS, MINUTE_MS } from '../core/time.js';
 import type { DataPoint, ManagedResource, MetricName, Series } from '../core/types.js';
 
 /**
@@ -22,8 +23,6 @@ interface Machine {
   agentUntil: number;
 }
 
-const MINUTE_MS = 60_000;
-const HOUR_MS = 60 * MINUTE_MS;
 const GIB = 1024 ** 3;
 /** Finest level at which load changes. Longer periods combine several samples, as CloudWatch does. */
 const SAMPLE_MS = 5 * MINUTE_MS;
@@ -35,7 +34,7 @@ const NOISE = 0.06;
 const RESIZE_MS = 5 * MINUTE_MS;
 
 /**
- * A pretend AWS account. The simulation changes it through these methods; the engine only ever gets `cloud`, which has
+ * A pretend AWS account. The simulation changes it through these methods; the workflow only ever gets `cloud`, which has
  * the three read methods of the port and nothing else.
  */
 export class SimAccount {

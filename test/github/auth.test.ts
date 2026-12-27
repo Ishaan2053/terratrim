@@ -3,7 +3,7 @@ import { inspect } from 'node:util';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createOctokit, type GitHubCredentials } from '../../src/github/auth.js';
 import { GitHubForge } from '../../src/github/forge.js';
-import { FakeGitHub } from './fake-github.js';
+import { FakeGitHub } from '../support/fake-github.js';
 
 const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const pem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();

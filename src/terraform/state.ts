@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { ManagedResource, ResourceKind } from '../core/types.js';
+import { ROOT_BLOCK, sourceName } from './root-volume.js';
 
 const COMMON = ['arn', 'availability_zone', 'tags', 'tags_all'];
 
@@ -89,7 +90,7 @@ export function parseState(doc: unknown, fallbackRegion: string): ManagedResourc
       const id = text(kind === 'rds' ? (all['identifier'] ?? all['id']) : all['id']);
       if (!id) continue;
       const hidden = sensitiveNames(item.sensitive_attributes ?? []);
-      found.push({
+      const managed: ManagedResource = {
         address: base + indexSuffix(item.index_key),
         modulePath,
         type: entry.type,
@@ -100,10 +101,35 @@ export function parseState(doc: unknown, fallbackRegion: string): ManagedResourc
         attributes: Object.fromEntries(
           allowed.filter((name) => all[name] !== undefined && !hidden.has(name)).map((name) => [name, all[name]]),
         ),
-      });
+      };
+      found.push(managed);
+      if (kind === 'ec2' && !hidden.has(ROOT_BLOCK)) found.push(...rootVolume(managed, all));
     }
   }
   return found;
+}
+
+const rootBlocks = z.array(z.looseObject({ volume_id: z.string().min(1) })).length(1);
+
+/** Nothing if the instance has no EBS root volume, or state does not say which one it is. */
+function rootVolume(instance: ManagedResource, all: Record<string, unknown>): ManagedResource[] {
+  const block = rootBlocks.safeParse(all[ROOT_BLOCK]).data?.[0];
+  if (!block) return [];
+  const volume = {
+    ...instance,
+    kind: 'ebs',
+    address: `${instance.address}.${ROOT_BLOCK}[0]`,
+    id: block.volume_id,
+  } as const;
+  const own = ['type', 'size', 'iops', 'throughput', 'encrypted'].map((name) => [
+    name,
+    block[sourceName(volume, name)],
+  ]);
+  const { tags, tags_all = tags, availability_zone } = instance.attributes;
+  // The volume does not carry the tags of its instance, and opting out the instance has to cover its root volume.
+  const inherited = { instance_tags: tags_all, availability_zone, outpost_arn: all['outpost_arn'] };
+  const attributes = [...own, ...Object.entries(inherited)].filter(([, value]) => value !== undefined);
+  return [{ ...volume, attributes: Object.fromEntries(attributes) }];
 }
 
 function check<T>(schema: z.ZodType<T>, value: unknown, where: string): T {

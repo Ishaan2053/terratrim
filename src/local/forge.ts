@@ -3,6 +3,7 @@ import { readdir, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Forge, PullRequest } from '../core/ports.js';
 import type { FileSet } from '../core/types.js';
+import { codeOf } from '../core/values.js';
 import { isTerraformPath } from '../terraform/files.js';
 
 const SKIPPED = new Set(['.git', '.terraform', 'node_modules']);
@@ -79,8 +80,4 @@ export async function readTerraformDir(dir: string): Promise<FileSet> {
 
 function list(dir: string) {
   return readdir(dir, { withFileTypes: true });
-}
-
-function codeOf(error: unknown): string {
-  return error instanceof Error && 'code' in error ? String(error.code) : 'unknown error';
 }
