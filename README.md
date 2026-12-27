@@ -109,7 +109,7 @@ once, reverts not counted.
 
 Without `TERRATRIM_API_TOKEN` there is no login, so keep the service on `127.0.0.1`.
 [docs/configuration.md](docs/configuration.md) has every setting, the HTTP API and its security. There is also a
-[Dockerfile](Dockerfile) and a [compose.yaml](compose.yaml); neither has been built or run yet.
+[Dockerfile](Dockerfile), which CI builds and runs, and a [compose.yaml](compose.yaml), which has not been tried yet.
 
 ![The status page, with simulated data](docs/images/page-light.png)
 
