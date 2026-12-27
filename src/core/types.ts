@@ -99,7 +99,10 @@ export type MetricName =
 export interface DataPoint {
   /** Epoch milliseconds, start of the period. */
   t: number;
-  /** Worst value in the period (maximum, or minimum for freeable memory). */
+  /**
+   * Worst value in the period (maximum, or minimum for freeable memory). EC2 network and EBS rates are the exception:
+   * CloudWatch only has sums for them, so they are averages over the period and hide shorter bursts.
+   */
   v: number;
 }
 
@@ -151,6 +154,7 @@ export type TraceResult = { ok: true; plan: PlannedEdit } | { ok: false; refusal
  * proposed → pr_open → merged → watching → verified
  *                   ↘ closed            ↘ regressed → revert_open → reverted
  *                                                                 ↘ revert_closed
+ * regressed → reverted (the source already has the old value) | superseded (someone resized it by hand)
  * merged | watching → superseded (someone changed the live value to something else)
  * merged → stalled (never deployed), watching → inconclusive (not enough data by the deadline)
  */

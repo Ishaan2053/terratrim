@@ -43,6 +43,7 @@ export interface PullRequest {
   number: number;
   url: string;
   state: 'open' | 'merged' | 'closed';
+  /** Can be null even when merged, if the forge does not report it. */
   mergeCommit: string | null;
 }
 
@@ -60,7 +61,10 @@ export interface OpenPullRequest {
 export interface Forge {
   /** Head commit of the configured base branch. */
   headCommit(): Promise<string>;
-  /** All .tf / .tfvars files (and *.auto.tfvars) under the configured root and any local modules. */
+  /**
+   * Every Terraform file in the repository (see `isTerraformPath`), not only those under the configured root. The tracer
+   * needs the others to notice that a module is shared with another root, or that an unread file overrides a value.
+   */
   readFiles(commit: string): Promise<FileSet>;
   /**
    * Idempotent on `branch`: if a PR (in any state) already exists for it, return that one.
