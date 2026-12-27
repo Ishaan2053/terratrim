@@ -4,8 +4,9 @@ import { Test } from '@nestjs/testing';
 import * as fc from 'fast-check';
 import { expect, it } from 'vitest';
 import { CostAnalysisService } from '../../src/analysis/cost-analysis.service.js';
-import { type CostRule, CostRuleFor, type Proposal, Refused } from '../../src/analysis/cost-rule.js';
+import { type CostRule, CostRuleFor, type Proposal } from '../../src/analysis/cost-rule.js';
 import { CostRuleRegistry } from '../../src/analysis/cost-rule.registry.js';
+import { Refused } from '../../src/core/refused.js';
 import type { ResourceKind } from '../../src/core/types.js';
 import { RANGE, resource } from './fixtures.js';
 

@@ -1,6 +1,6 @@
-import type { RefusalCode } from '../core/types.js';
+import type { RefusalCode } from './types.js';
 
-/** Thrown while tracing, and always turned into a refusal before it leaves this directory. */
+/** Thrown by rules and while tracing, and always turned into a `Refusal`. The message is its detail. */
 export class Refused extends Error {
   constructor(
     readonly code: RefusalCode,

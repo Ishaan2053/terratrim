@@ -5,7 +5,7 @@ import { AppModule } from '../../src/app/app.module.js';
 import { ChangeWorkflow } from '../../src/changes/change-workflow.js';
 import type { RunSummary } from '../../src/changes/run-summary.js';
 import { ScanService } from '../../src/changes/scan.service.js';
-import { loadConfig, type ServiceConfig } from '../../src/configuration/config.js';
+import { loadConfig, type ServiceConfig, type WebhookSettings } from '../../src/configuration/config.js';
 import { CHANGE_STORE, CLOCK, CLOUD, type Cloud, FORGE, STATE_SOURCE } from '../../src/core/ports.js';
 import { configureHttp, HTTP_OPTIONS } from '../../src/http/configure-http.js';
 import type { SqliteChangeStore } from '../../src/persistence/sqlite-change-store.js';
@@ -25,6 +25,7 @@ export interface HttpAppOptions {
   cloud?: Cloud;
   config?: Record<string, unknown>;
   apiToken?: string;
+  webhook?: WebhookSettings;
   jobs?: { scan: Work; advance: Work };
 }
 
@@ -48,6 +49,7 @@ export async function startHttpApp({ world, store, ...options }: HttpAppOptions)
     config: config(options.config),
     credentials: { token: 'ghp_SECRET' },
     apiToken: options.apiToken ?? null,
+    webhook: options.webhook ?? null,
   };
   let builder = Test.createTestingModule({ imports: [AppModule.forRoot(settings, import.meta.dirname)] })
     .overrideProvider(CHANGE_STORE)

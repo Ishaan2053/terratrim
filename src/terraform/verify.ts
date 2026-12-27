@@ -1,3 +1,4 @@
+import { Refused } from '../core/refused.js';
 import type { SourceEdit } from '../core/types.js';
 import type { Body, HclFile } from '../hcl/ast.js';
 import { Configuration, findPlace } from './configuration.js';
@@ -5,7 +6,6 @@ import type { Draft, Insertion } from './draft.js';
 import { applyEdits } from './edit.js';
 import { fileSet } from './files.js';
 import { sameValue } from './literals.js';
-import { Refused } from './refused.js';
 import { sourceName } from './root-volume.js';
 import { attributeOf } from './syntax.js';
 import type { Source } from './var-files.js';

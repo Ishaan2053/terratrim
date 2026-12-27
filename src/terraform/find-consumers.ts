@@ -1,10 +1,10 @@
 import { posix } from 'node:path';
+import { attempt, Refused } from '../core/refused.js';
 import type { FileSet, ManagedResource, SourceEdit } from '../core/types.js';
 import { blockName, compare } from './addresses.js';
 import { Configuration, type Holder } from './configuration.js';
 import { consumersOf } from './consumers.js';
 import { ModuleReader } from './module-reader.js';
-import { attempt, Refused } from './refused.js';
 import { nestedBlock } from './root-volume.js';
 import { attributesIn, cleanDir } from './syntax.js';
 import type { Source } from './var-files.js';

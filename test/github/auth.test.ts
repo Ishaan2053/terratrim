@@ -7,7 +7,7 @@ import { FakeGitHub } from '../support/fake-github.js';
 
 const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const pem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
-const config = { owner: 'acme', repo: 'infra', baseBranch: 'main', rootDir: '.' };
+const config = { owner: 'acme', repo: 'infra', baseBranch: 'main' };
 let hub: FakeGitHub;
 
 beforeEach(async () => {

@@ -11,13 +11,23 @@ export function targets(recommendations: readonly Recommendation[]): string[] {
 
 /**
  * What people decide on when they turn a recommendation down. Leaves out attributes that are only added, like the IOPS of
- * a gp3 volume: they are derived from the load, so they differ a little from scan to scan.
+ * a gp3 volume: they are derived from the load, so they differ a little from scan to scan. For the same reason, where only
+ * figures are replaced the decision is about each attribute and not about its value.
  */
 export function decisions(recommendations: readonly Recommendation[]): string[] {
-  return recommendations.map(({ resource, changes }) => {
+  return recommendations.flatMap(({ resource, changes }) => {
     const replaced = changes.filter(({ from }) => from !== null);
-    return target(resource, replaced.length > 0 ? replaced : changes);
+    if (replacesOnlyFigures(changes)) {
+      return replaced.map(({ attribute }) => JSON.stringify([resource.address, attribute]));
+    }
+    return [target(resource, replaced.length > 0 ? replaced : changes)];
   });
+}
+
+/** As opposed to a type, which may bring figures along. */
+export function replacesOnlyFigures(changes: readonly AttributeChange[]): boolean {
+  const replaced = changes.filter(({ from }) => from !== null);
+  return replaced.length > 0 && replaced.every(({ to }) => typeof to === 'number');
 }
 
 function target({ address }: ManagedResource, changes: readonly AttributeChange[]): string {

@@ -65,7 +65,9 @@ describe('shipped catalog', () => {
       burstable: false,
     });
     expect(catalog.ec2('m5.8xlarge')?.networkBaselineGbps).toBe(10);
-    expect(catalog.ec2('r4.large')?.networkBaselineGbps).toBeNull();
+    expect(catalog.ec2('r4.large')?.networkBaselineGbps).toBe(0.75);
+    expect(catalog.ec2('a1.medium')?.networkBaselineGbps).toBe(0.5);
+    expect(catalog.ec2('m4.large')?.networkBaselineGbps).toBeNull();
     expect(catalog.ec2('m7i-flex.large')?.burstable).toBe(true);
     expect(catalog.ec2('m5d.large')?.localStorage).toBe(true);
     expect(catalog.ec2('t3.micro')?.burstable).toBe(true);

@@ -105,6 +105,13 @@ export class FakeAws {
         `<DescribeVolumesResponse><volumeSet><item><volumeId>${id}</volumeId><volumeType>${live['type']}</volumeType><iops>${live['iops']}</iops><status>in-use</status><tagSet>${tags}</tagSet></item></volumeSet></DescribeVolumesResponse>`,
       );
     }
+    if (action === 'DescribeVolumesModifications') {
+      const { id, sizedAt } = await this.describe(form.get('Filter.1.Value.1')!);
+      const modification = `<item><volumeId>${id}</volumeId><modificationState>completed</modificationState><endTime>${sizedAt}</endTime></item>`;
+      return xml(
+        `<DescribeVolumesModificationsResponse><volumeModificationSet>${sizedAt ? modification : ''}</volumeModificationSet></DescribeVolumesModificationsResponse>`,
+      );
+    }
     if (action === 'DescribeDBInstances') {
       const { live, id } = await this.describe(form.get('DBInstanceIdentifier')!);
       return xml(

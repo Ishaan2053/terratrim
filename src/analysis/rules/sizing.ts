@@ -1,7 +1,8 @@
 import type { Catalog, InstanceSpec } from '../../core/ports.js';
+import { Refused } from '../../core/refused.js';
 import { DAY_MS } from '../../core/time.js';
 import type { Evidence, Guard, ManagedResource, MetricName } from '../../core/types.js';
-import { type CostRuleInput, Refused } from '../cost-rule.js';
+import { type CostRuleInput } from '../cost-rule.js';
 
 /** Arithmetic that several rules share. Plain functions: nothing here needs injecting. */
 
@@ -89,7 +90,7 @@ export function load({ series, range, gapsAllowed }: CostRuleInput, metric: Metr
     const days = Math.floor((range.to - range.from) / DAY_MS);
     throw new Refused(
       'insufficient-data',
-      `Needs ${MIN_HISTORY_DAYS} days of history on its current size, and only the last ${days} are certain to be`,
+      `Needs ${MIN_HISTORY_DAYS} days of history at its current size and performance, and can be sure of only ${days}`,
     );
   }
   const found = series.find((s) => s.metric === metric);

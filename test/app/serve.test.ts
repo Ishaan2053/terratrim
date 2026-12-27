@@ -11,6 +11,7 @@ import { SqliteChangeStore } from '../../src/persistence/sqlite-change-store.js'
 import { loadShop, SHOP_DIR, SimWorld } from '../../src/sim/world.js';
 import { FakeAws } from '../support/fake-aws.js';
 import { FakeGitHub } from '../support/fake-github.js';
+import { Receiver } from '../support/receiver.js';
 
 const shop = await loadShop();
 const boot = (variables: Record<string, string>) => serve(loadServiceSettings(variables, dir), dir);
@@ -97,6 +98,30 @@ it('goes from real GitHub and AWS requests to pull requests, and repeats none af
   expect(hub.pulls).toHaveLength(3);
   expect(log).not.toMatch(/test-token|aws-secret|not-a-real-password/);
   expect(log).not.toMatch(/ERROR/);
+});
+
+it('notifies a webhook of what it opened, but of nothing in a dry run, and keeps the URL out of the log', {
+  timeout: 60_000,
+}, async () => {
+  const receiver = new Receiver();
+  const webhook = { TERRATRIM_WEBHOOK_URL: `${await receiver.start()}/webhook-secret` };
+  try {
+    for (const [dryRun, total] of [
+      ['true', 0],
+      ['false', 3],
+      ['false', 3],
+    ] as const) {
+      const app = await boot({ ...env, ...webhook, TERRATRIM_DRY_RUN: dryRun });
+      await settled(app);
+      await vi.waitFor(() => expect(receiver.received).toHaveLength(total), { timeout: 10_000 });
+      await app.close();
+    }
+  } finally {
+    await receiver.stop();
+  }
+  for (const { path } of receiver.received) expect(path).toBe('/webhook-secret');
+  expect(new Set(receiver.received.map(({ headers }) => headers['webhook-id'])).size).toBe(3);
+  expect(log).not.toContain('webhook-secret');
 });
 
 it('warns when it can be reached from elsewhere', async () => {

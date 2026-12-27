@@ -8,6 +8,7 @@ import {
 import {
   DescribeInstancesCommand,
   DescribeVolumesCommand,
+  DescribeVolumesModificationsCommand,
   EC2Client,
   type Instance,
   type Volume,
@@ -175,8 +176,7 @@ export class AwsCloud implements Cloud {
       case 'rds':
         return this.databaseHistory(resource, range);
       case 'ebs':
-        // Its metrics are not shares of its size.
-        return { changedAt: null, knownFrom: range.from };
+        return this.volumeHistory(resource, range);
     }
   }
 
@@ -235,6 +235,20 @@ export class AwsCloud implements Cloud {
       changedAt: times.length > 0 ? Math.max(...times) : null,
       knownFrom: Math.max(range.from, range.to - MEMORY_OF_AWS_MS),
     };
+  }
+
+  /**
+   * IOPS and throughput are absolute, so a peak from before the last modification still counts against a change. But it may
+   * have been the old limit and not the demand, so it supports none.
+   */
+  private async volumeHistory(resource: ManagedResource, range: TimeRange): Promise<SizeHistory> {
+    const { VolumesModifications: [last] = [] } = await this.ec2(this.region(resource)).send(
+      // As a filter, because naming the volume is an error if it was never modified.
+      new DescribeVolumesModificationsCommand({ Filters: [{ Name: 'volume-id', Values: [resource.id] }] }),
+    );
+    // AWS tells only the last one. Until it ends, the volume may still run at the old performance.
+    const modifiedAt = last ? (last.EndTime?.getTime() ?? range.to) : range.from;
+    return { changedAt: null, knownFrom: Math.max(range.from, modifiedAt) };
   }
 
   private async databaseEvents(resource: ManagedResource): Promise<Event[]> {

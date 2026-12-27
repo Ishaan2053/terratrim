@@ -9,12 +9,15 @@ import {
   type Change,
   type ChangeEvent,
   type Deployment,
+  METRIC_NAMES,
   type PlannedEdit,
   REFUSAL_CODES,
   RESOURCE_KINDS,
   type Recommendation,
   type Refusal,
 } from '../core/types.js';
+import { toEvent } from './event-row.js';
+import { SqliteOutbox } from './sqlite-outbox.js';
 
 const MIGRATIONS = [
   `CREATE TABLE changes (
@@ -94,6 +97,14 @@ const MIGRATIONS = [
      FROM old_deployments JOIN counted USING (change_id, address)
      WHERE sharing = 1 OR resource_id = id;
    DROP TABLE old_deployments;`,
+  // A delivered notification is deleted. One that was given up stays, to be counted.
+  `CREATE TABLE notifications (
+     id TEXT PRIMARY KEY,
+     event INTEGER NOT NULL UNIQUE REFERENCES events (seq) ON DELETE CASCADE,
+     attempts INTEGER NOT NULL DEFAULT 0,
+     next_attempt_at INTEGER NOT NULL,
+     given_up_at INTEGER
+   ) STRICT;`,
 ];
 
 const stateSchema = z.enum(STATES);
@@ -125,20 +136,7 @@ const recommendationsSchema: z.ZodType<Recommendation[]> = z
       caveats: z.array(z.string()),
       guards: z.array(
         z.object({
-          metric: z.enum([
-            'cpu_percent',
-            'memory_used_percent',
-            'freeable_memory_bytes',
-            'db_connections',
-            'read_latency_seconds',
-            'write_latency_seconds',
-            'network_bytes_per_second',
-            'status_check_failed',
-            'volume_iops',
-            'volume_throughput_mibps',
-            'volume_peak_iops',
-            'volume_peak_throughput_mibps',
-          ]),
+          metric: z.enum(METRIC_NAMES),
           breachWhen: z.enum(['above', 'below']),
           threshold: z.number(),
           sustainedPoints: z.number(),
@@ -175,14 +173,6 @@ const rowSchema = z.object({
   deployed_at: z.number().nullable(),
   revert_pr_number: z.number().nullable(),
   reason: z.string().nullable(),
-});
-
-const eventSchema = z.object({
-  change_id: z.string(),
-  at: z.number(),
-  from_state: stateSchema.nullable(),
-  to_state: stateSchema,
-  reason: z.string(),
 });
 
 const deploymentSchema = z.object({
@@ -234,13 +224,21 @@ function toChange(raw: unknown): Change {
   }
 }
 
+export interface SqliteOptions {
+  /** Moves into these states are recorded in the outbox. None by default. */
+  notify?: readonly ChangeState[];
+  /** `false` still survives a killed process, but not a power cut. It exists to keep tests quick. */
+  sync?: boolean;
+}
+
 export class SqliteChangeStore implements ChangeStore, OnApplicationShutdown {
+  readonly outbox: SqliteOutbox;
   readonly #db: DatabaseSync;
 
-  /** `sync: false` still survives a killed process, but not a power cut. It exists to keep tests quick. */
-  constructor(path: string, options: { sync?: boolean } = {}) {
+  constructor(path: string, options: SqliteOptions = {}) {
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
     this.#db = new DatabaseSync(path);
+    this.outbox = new SqliteOutbox(this.#db, options.notify);
     try {
       this.#db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
       if (options.sync === false) this.#db.exec('PRAGMA synchronous = OFF');
@@ -342,7 +340,7 @@ export class SqliteChangeStore implements ChangeStore, OnApplicationShutdown {
     }
     return this.#transaction(() => {
       const moved = this.#run(`UPDATE changes SET ${sets.join(', ')} WHERE id = ? AND state = ?`, ...values, id, from);
-      if (moved) this.#log(id, at, from, to, reason);
+      if (moved) this.outbox.record(this.#log(id, at, from, to, reason), to, at);
       return moved;
     });
   }
@@ -462,13 +460,7 @@ export class SqliteChangeStore implements ChangeStore, OnApplicationShutdown {
   }
 
   events(id: string): ChangeEvent[] {
-    return this.#db
-      .prepare('SELECT * FROM events WHERE change_id = ? ORDER BY seq')
-      .all(id)
-      .map((raw) => {
-        const row = eventSchema.parse(raw);
-        return { changeId: row.change_id, at: row.at, from: row.from_state, to: row.to_state, reason: row.reason };
-      });
+    return this.#db.prepare('SELECT * FROM events WHERE change_id = ? ORDER BY seq').all(id).map(toEvent);
   }
 
   saveRefusals(refusals: readonly Refusal[], at: number): void {
@@ -518,15 +510,12 @@ export class SqliteChangeStore implements ChangeStore, OnApplicationShutdown {
     return Number(this.#db.prepare(sql).run(...values).changes) > 0;
   }
 
-  #log(id: string, at: number, from: ChangeState | null, to: ChangeState, reason: string): void {
-    this.#run(
-      'INSERT INTO events (change_id, at, from_state, to_state, reason) VALUES (?, ?, ?, ?, ?)',
-      id,
-      at,
-      from,
-      to,
-      reason,
-    );
+  /** The number of the new event. */
+  #log(id: string, at: number, from: ChangeState | null, to: ChangeState, reason: string): number {
+    const { lastInsertRowid } = this.#db
+      .prepare('INSERT INTO events (change_id, at, from_state, to_state, reason) VALUES (?, ?, ?, ?, ?)')
+      .run(id, at, from, to, reason);
+    return Number(lastInsertRowid);
   }
 
   #transaction<T>(work: () => T): T {

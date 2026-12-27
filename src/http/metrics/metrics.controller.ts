@@ -3,7 +3,7 @@ import { ApiOkResponse, ApiOperation } from '@nestjs/swagger';
 import type { AppConfig } from '../../configuration/config.js';
 import { CONFIG } from '../../configuration/configuration.module.js';
 import { type ChangeState, STATES } from '../../core/lifecycle.js';
-import { CHANGE_STORE, type ChangeStore } from '../../core/ports.js';
+import { CHANGE_STORE, type ChangeStore, NOTIFICATION_OUTBOX, type NotificationOutbox } from '../../core/ports.js';
 import type { RefusalCode } from '../../core/types.js';
 import { toCents } from '../../core/values.js';
 import { JOBS, JobsService } from '../../jobs/jobs.service.js';
@@ -15,6 +15,7 @@ export class MetricsController {
   constructor(
     @Inject(ChangeViews) private readonly views: ChangeViews,
     @Inject(CHANGE_STORE) private readonly store: ChangeStore,
+    @Inject(NOTIFICATION_OUTBOX) private readonly outbox: NotificationOutbox,
     @Inject(JobsService) private readonly jobs: JobsService,
     @Inject(CONFIG) private readonly config: AppConfig,
   ) {}
@@ -26,6 +27,7 @@ export class MetricsController {
   metrics(): string {
     const { changes, unreadable } = this.views.all();
     const refused = Map.groupBy(this.store.refusals(), ({ code }): RefusalCode => code);
+    const notifications = this.outbox.counts();
     const inState = (state: ChangeState) => changes.filter((change) => change.state === state);
     const metrics: Metric[] = [
       {
@@ -69,7 +71,7 @@ export class MetricsController {
       },
       {
         name: 'terratrim_job_failed_items_total',
-        help: 'Resources (scan) or changes (advance) that failed in runs since the process started.',
+        help: 'Resources (scan), changes (advance) or attempts (notify) that failed in runs since the process started.',
         type: 'counter',
         samples: JOBS.map((job) => ({ labels: { job }, value: this.jobs.status(job).failedItems })),
       },
@@ -81,6 +83,18 @@ export class MetricsController {
           const { lastSuccessAt } = this.jobs.status(job);
           return lastSuccessAt === null ? [] : [{ labels: { job }, value: lastSuccessAt / 1000 }];
         }),
+      },
+      {
+        name: 'terratrim_notifications_pending',
+        help: 'Notifications that the webhook has not confirmed yet.',
+        type: 'gauge',
+        samples: [{ value: notifications.pending }],
+      },
+      {
+        name: 'terratrim_notifications_given_up_total',
+        help: 'Notifications that were never confirmed and are not tried again, since the database was created.',
+        type: 'counter',
+        samples: [{ value: notifications.givenUp }],
       },
       {
         name: 'terratrim_dry_run',

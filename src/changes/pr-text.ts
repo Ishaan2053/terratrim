@@ -1,6 +1,7 @@
 import type { Change, Guard, Recommendation } from '../core/types.js';
 import { totalSaving, usd } from '../core/values.js';
 import type { ConsumerSearch } from '../terraform/find-consumers.js';
+import { replacesOnlyFigures } from './proposal.js';
 
 export interface PrText {
   title: string;
@@ -71,7 +72,9 @@ function subject(change: Change): string {
   if (!first || !step) return 'resource sizes';
   const others = change.recommendations.length - 1;
   const name = plain(first.resource.address) + (others > 0 ? ` and ${others} more` : '');
-  return `${name} to ${plain(step.to)}`;
+  // A type speaks for itself, a figure does not.
+  const figures = first.changes.map(({ attribute, to }) => `${plain(attribute)} ${plain(to)}`).join(', ');
+  return `${name} to ${typeof step.to === 'number' ? figures : plain(step.to)}`;
 }
 
 function clip(title: string): string {
@@ -133,6 +136,10 @@ export function renderChangePr(change: Change): PrText {
   // A guard below zero only asks for data to arrive.
   const canTrip = ({ breachWhen, threshold }: Guard) => breachWhen === 'above' || threshold > 0;
   const guards = unique(change.recommendations.flatMap((item) => item.guards.filter(canTrip).map(guardLine)));
+  // What `decisions` remembers of a pull request that was turned down.
+  const declined = change.recommendations.some(({ changes }) => replacesOnlyFigures(changes))
+    ? 'lowering these attributes of these resources again, to any figure'
+    : 'this size for these resources again';
 
   const sections = [
     '## What changes',
@@ -171,7 +178,7 @@ export function renderChangePr(change: Change): PrText {
     'Terratrim never applies Terraform. Once your own pipeline has applied this change, it watches the affected resources and opens a revert pull request if it sees:',
     guards.length > 0 ? guards.join('\n') : '- No automatic checks are available for this change.',
     '## Not wanted?',
-    'Close this pull request and Terratrim will not suggest this size for these resources again. To opt a resource out for good, tag it `terratrim:ignore = "true"` or add the attribute to `ignore_changes` in its `lifecycle` block.',
+    `Close this pull request and Terratrim will not suggest ${declined}. To opt a resource out for good, tag it \`terratrim:ignore = "true"\` or add the attribute to \`ignore_changes\` in its \`lifecycle\` block.`,
   ];
 
   const steps = shown(change).flatMap((item) =>

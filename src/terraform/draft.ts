@@ -1,10 +1,10 @@
+import { Refused } from '../core/refused.js';
 import type { AttributeChange, ManagedResource, Recommendation, SourceEdit, TraceHop } from '../core/types.js';
 import type { Attribute, HclFile } from '../hcl/ast.js';
 import { blockName, keyOf, list, samePath } from './addresses.js';
 import { type Configuration, findPlace, type Holder, type Literal, type Place } from './configuration.js';
 import { consumersOf } from './consumers.js';
 import { render, sameValue } from './literals.js';
-import { Refused } from './refused.js';
 import { nestedBlock, sourceName } from './root-volume.js';
 import { at, attributeOf } from './syntax.js';
 import { varFileHint } from './var-files.js';

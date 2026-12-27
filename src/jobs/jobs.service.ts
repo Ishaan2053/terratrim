@@ -8,14 +8,15 @@ import { CONFIG } from '../configuration/configuration.module.js';
 import { CLOCK, type Clock } from '../core/ports.js';
 import { MINUTE_MS } from '../core/time.js';
 import { messageOf } from '../core/values.js';
+import { NotificationDelivery } from '../notifications/notification-delivery.service.js';
 
-export const JOBS = ['scan', 'advance'] as const;
+export const JOBS = ['scan', 'advance', 'notify'] as const;
 export type Job = (typeof JOBS)[number];
 
 export interface JobStatus {
   succeeded: number;
   failed: number;
-  /** Resources or changes that failed in runs that carried on with the others. */
+  /** Resources, changes or notifications that failed in runs that carried on with the others. */
   failedItems: number;
   lastSuccessAt: number | null;
   /** Null until the job has run once. A run that another process kept from finishing does not count. */
@@ -26,6 +27,9 @@ export interface JobStatus {
 
 /** The workflow survives being killed at any point, so this only avoids needless work, not damage. */
 const SHUTDOWN_GRACE_MS = 10_000;
+
+/** Costs one small query when there is nothing to send. */
+const NOTIFY_INTERVAL_MINUTES = 1;
 
 /** A killed process leaves a lease behind that lasts for minutes. Waiting for the next interval could cost a day. */
 const RETRY_MS = MINUTE_MS;
@@ -41,6 +45,7 @@ export class JobsService implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly statuses: Record<Job, JobStatus> = {
     scan: { succeeded: 0, failed: 0, failedItems: 0, lastSuccessAt: null, lastOk: null, runningSince: null },
     advance: { succeeded: 0, failed: 0, failedItems: 0, lastSuccessAt: null, lastOk: null, runningSince: null },
+    notify: { succeeded: 0, failed: 0, failedItems: 0, lastSuccessAt: null, lastOk: null, runningSince: null },
   };
   private readonly work: Record<Job, () => Promise<RunSummary | null>>;
   private readonly retries = new Map<Job, NodeJS.Timeout>();
@@ -50,19 +55,26 @@ export class JobsService implements OnApplicationBootstrap, OnModuleDestroy {
   constructor(
     @Inject(ScanService) scanner: ScanService,
     @Inject(ChangeWorkflow) workflow: ChangeWorkflow,
+    @Inject(NotificationDelivery) private readonly notifications: NotificationDelivery,
     @Inject(SchedulerRegistry) private readonly registry: SchedulerRegistry,
     @Inject(CLOCK) private readonly clock: Clock,
     @Inject(CONFIG) private readonly config: AppConfig,
   ) {
-    this.work = { scan: () => scanner.scan(), advance: () => workflow.advance() };
+    this.work = {
+      scan: () => scanner.scan(),
+      advance: () => workflow.advance(),
+      notify: () => notifications.deliver(),
+    };
   }
 
   onApplicationBootstrap(): void {
     const minutes: Record<Job, number> = {
       scan: this.config.scanIntervalMinutes,
       advance: this.config.advanceIntervalMinutes,
+      notify: NOTIFY_INTERVAL_MINUTES,
     };
     for (const job of JOBS) {
+      if (job === 'notify' && !this.notifications.enabled) continue;
       this.registry.addInterval(
         job,
         setInterval(() => this.request(job), minutes[job] * MINUTE_MS),

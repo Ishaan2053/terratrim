@@ -1,7 +1,8 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { CATALOG, type Catalog } from '../../core/ports.js';
+import { Refused } from '../../core/refused.js';
 import type { MetricName } from '../../core/types.js';
-import { type CostRule, CostRuleFor, type CostRuleInput, type Proposal, Refused } from '../cost-rule.js';
+import { type CostRule, CostRuleFor, type CostRuleInput, type Proposal } from '../cost-rule.js';
 import { INSTANCE_CAVEATS, instanceSaving, networkHeadroom, statusGuard } from './ec2.js';
 import { LIST_PRICE_CAVEAT, percentGuard, projectCpu, text } from './sizing.js';
 
@@ -57,7 +58,7 @@ export class Ec2GenerationRule implements CostRule {
         INSTANCE_CAVEATS.linux,
         `${family} uses AMD processors. They run the same x86-64 programs, but have no AVX-512. Test software that is tuned or licensed for Intel.`,
         'The CPU projection assumes that a vCPU does the same work on both processors.',
-        `AWS recommends the ENA Linux driver 2.2.9 or later, or a recent kernel, on ${family}. Older images run, but with a slower network.`,
+        `AWS recommends the ENA Linux driver 2.2.9g or later, or a recent kernel, on ${family}. Older images run, but with a slower network.`,
         `Not every Availability Zone offers ${target.type}. Check yours before merging: the instance is stopped before its type changes.`,
         ...(type === FEWER_IOPS
           ? [`${target.type} guarantees 3600 EBS IOPS, ${type} 4000. Its burst limit is higher.`]

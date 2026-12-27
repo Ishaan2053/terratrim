@@ -1,9 +1,9 @@
+import { attempt, Refused } from '../core/refused.js';
 import type { ManagedResource, TraceHop } from '../core/types.js';
 import type { Attribute, Block, Expression, HclFile } from '../hcl/ast.js';
 import { label } from './addresses.js';
 import { localSource, ModuleCalls, sourceOf } from './module-calls.js';
 import { ModuleReader } from './module-reader.js';
-import { attempt, Refused } from './refused.js';
 import { nestedBlock } from './root-volume.js';
 import {
   at,

@@ -1,6 +1,6 @@
+import { attempt, Refused } from '../core/refused.js';
 import type { Configuration, Holder } from './configuration.js';
 import { isWithin } from './files.js';
-import { attempt, Refused } from './refused.js';
 
 /** Other root modules in the repository may use what we are about to edit, and we know nothing about their resources. */
 export function rejectOutsideUse(config: Configuration, holder: Holder): void {

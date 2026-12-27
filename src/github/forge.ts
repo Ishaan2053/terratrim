@@ -9,8 +9,6 @@ export interface GitHubForgeConfig {
   owner: string;
   repo: string;
   baseBranch: string;
-  /** Not used to filter reads: local modules may live outside it. */
-  rootDir: string;
 }
 
 export interface GitHubForgeOptions {

@@ -1,8 +1,8 @@
 import { posix } from 'node:path';
+import { attempt, Refused } from '../core/refused.js';
 import type { FileSet } from '../core/types.js';
 import { list } from './addresses.js';
 import type { ModuleReader } from './module-reader.js';
-import { attempt, Refused } from './refused.js';
 import { cleanDir } from './syntax.js';
 
 /** What Terraform would read: the files, the root module among them and the var files given to it. */

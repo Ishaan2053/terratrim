@@ -1,5 +1,5 @@
+import { attempt, Refused } from '../core/refused.js';
 import { ModuleReader } from './module-reader.js';
-import { attempt, Refused } from './refused.js';
 import { cleanDir } from './syntax.js';
 import { type Source, varFilePaths } from './var-files.js';
 

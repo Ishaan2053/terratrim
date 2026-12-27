@@ -1,12 +1,14 @@
 /**
  * Bandwidth in Gbps that sizes sold as "up to" keep once their burst credits are spent. The price list, which the catalog is
- * built from, does not have it. Sizes with a fixed bandwidth are not listed, and neither are families AWS gives no figure for.
+ * built from, does not have it. Sizes with a fixed bandwidth are not listed, and neither are families without a figure, such as m4,
+ * or those that no rule suggests: burstable, flex, local-disk and accelerated ones.
  *
  * Read on 28 December 2026 from the network tables of
- * https://docs.aws.amazon.com/ec2/latest/instancetypes/gp.html, co.html and mo.html
+ * https://docs.aws.amazon.com/ec2/latest/instancetypes/gp.html, co.html, mo.html and pg.html
  */
 const BASELINES: readonly { families: string; sizes: Readonly<Record<string, number>> }[] = [
-  { families: 'c5 c5a m5 r5 r5b', sizes: { large: 0.75, xlarge: 1.25, '2xlarge': 2.5, '4xlarge': 5 } },
+  { families: 'a1', sizes: { medium: 0.5, large: 0.75, xlarge: 1.25, '2xlarge': 2.5, '4xlarge': 5 } },
+  { families: 'c5 c5a m5 r4 r5 r5b', sizes: { large: 0.75, xlarge: 1.25, '2xlarge': 2.5, '4xlarge': 5 } },
   { families: 'c5n', sizes: { large: 3, xlarge: 5, '2xlarge': 10, '4xlarge': 15 } },
   {
     families: 'c6a c6i c7i m6a m6i m7i r6a r6i r7i r7iz',

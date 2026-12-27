@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { AppConfig } from '../../configuration/config.js';
+import { pullRequestLink } from '../../configuration/pull-request-link.js';
 import type { ChangePosition } from '../../core/ports.js';
 import type { Change, ChangeEvent } from '../../core/types.js';
 import { toCents, totalSaving } from '../../core/values.js';
@@ -45,7 +46,9 @@ const changeSummarySchema = z
     revertPullRequest: pullRequestSchema.nullable(),
     createdAt: timeSchema,
     updatedAt: timeSchema,
-    deployedAt: timeSchema.nullable().describe('When every resource was first seen live at its new size'),
+    deployedAt: timeSchema
+      .nullable()
+      .describe('When the last resource that got its new size was first seen live. Others may never have: see reason'),
   })
   .meta({ id: 'ChangeSummary' });
 export type ChangeSummary = z.output<typeof changeSummarySchema>;
@@ -106,8 +109,8 @@ export function toSummary(change: Change, config: AppConfig): ChangeSummary {
       region: resource.region,
       changes,
     })),
-    pullRequest: pullRequest(change.prNumber, config),
-    revertPullRequest: pullRequest(change.revertPrNumber, config),
+    pullRequest: pullRequestLink(change.prNumber, config),
+    revertPullRequest: pullRequestLink(change.revertPrNumber, config),
     createdAt: iso(change.createdAt),
     updatedAt: iso(change.updatedAt),
     deployedAt: change.deployedAt === null ? null : iso(change.deployedAt),
@@ -132,11 +135,4 @@ export function toDetail(change: Change, events: ChangeEvent[], config: AppConfi
 
 export function toPage(changes: ChangeSummary[], unreadable: string[], next: ChangePosition | null): ChangePage {
   return { changes, unreadable, nextCursor: next && encodeCursor(next) };
-}
-
-function pullRequest(number: number | null, { repo, githubUrl }: AppConfig) {
-  if (number === null || !repo) return null;
-  // The API of GitHub Enterprise Server lives below the address people open in a browser.
-  const site = (githubUrl ?? 'https://github.com').replace(/\/api\/v3\/?$/, '').replace(/\/+$/, '');
-  return { number, url: `${site}/${repo.owner}/${repo.name}/pull/${number}` };
 }

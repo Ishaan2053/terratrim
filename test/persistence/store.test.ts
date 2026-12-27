@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { type ChangeState, LIFECYCLE, TERMINAL_STATES } from '../../src/core/lifecycle.js';
-import type { Change } from '../../src/core/types.js';
+import { type Change, METRIC_NAMES } from '../../src/core/types.js';
 import { SqliteChangeStore } from '../../src/persistence/sqlite-change-store.js';
 import { keyOf } from '../../src/terraform/addresses.js';
 import { change } from '../changes/sample.js';
@@ -39,6 +39,14 @@ describe('SqliteChangeStore', () => {
       { changeId: original.id, at: 1000, from: null, to: 'proposed', reason: 'because' },
     ]);
     expect(store.get('nope')).toBeNull();
+  });
+
+  it('takes a guard on every metric there is', () => {
+    const [item] = change().recommendations;
+    const guards = METRIC_NAMES.map((metric) => ({ ...item!.guards[0]!, metric }));
+    const original = change({ recommendations: [{ ...item!, guards }] });
+    store.insert(original);
+    expect(store.get(original.id)).toEqual(original);
   });
 
   it('ignores a second insert of the same id', () => {
@@ -231,7 +239,8 @@ describe('SqliteChangeStore', () => {
   });
 
   /** The table as versions 3 had it, with one row per address. */
-  const THIRD_VERSION = `DROP TABLE deployments;
+  const THIRD_VERSION = `DROP TABLE notifications;
+    DROP TABLE deployments;
     CREATE TABLE deployments (
       change_id TEXT NOT NULL REFERENCES changes (id) ON DELETE CASCADE,
       address TEXT NOT NULL,
@@ -258,7 +267,7 @@ describe('SqliteChangeStore', () => {
   });
 
   const FIRST_VERSION =
-    'DROP TABLE deployments; ALTER TABLE changes DROP COLUMN abandoned_branches; PRAGMA user_version = 1;';
+    'DROP TABLE notifications; DROP TABLE deployments; ALTER TABLE changes DROP COLUMN abandoned_branches; PRAGMA user_version = 1;';
 
   it('upgrades a database of the first version without losing anything', () => {
     store.insert(change());
@@ -288,7 +297,7 @@ describe('SqliteChangeStore', () => {
     store.close();
     sql('PRAGMA user_version = 99');
     expect(() => new SqliteChangeStore(path)).toThrow(/newer/);
-    sql('PRAGMA user_version = 4');
+    sql('PRAGMA user_version = 5');
     store = new SqliteChangeStore(path);
   });
 });

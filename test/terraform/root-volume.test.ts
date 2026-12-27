@@ -105,6 +105,20 @@ describe('the root volume in source', () => {
     expect(run(source).after).toEqual([source.replace('"gp2"', '"gp3"').replace('iops = 300', 'iops = 3000')]);
   });
 
+  it('lowers figures that the block sets, and does not add one that it lacks', () => {
+    const resources = state([[{ ...block, volume_type: 'gp3', iops: 6000, throughput: 500 }]]);
+    const lower = [
+      { attribute: 'iops', from: 6000, to: 3000 },
+      { attribute: 'throughput', from: 500, to: 125 },
+    ];
+    const wanted = [recommend(resources[1]!, lower)];
+    const source = web(root('"gp3"', '    iops = 6000\n    throughput = 500\n'));
+    expect(run(source, resources, wanted).after).toEqual([source.replace('6000', '3000').replace('500\n', '125\n')]);
+    const partial = run(source.replace('    throughput = 500\n', ''), resources, wanted);
+    expect(partial.plans).toEqual([]);
+    expect(partial.refusals).toMatchObject([{ code: 'untraceable-expression' }]);
+  });
+
   it('leaves the size of the instance to the instance', () => {
     const resources = state();
     const resize = [{ attribute: 'instance_type', from: 'm5.large', to: 'm6a.large' }];

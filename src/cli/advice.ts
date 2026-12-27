@@ -4,7 +4,7 @@ import type { RefusalCode } from '../core/types.js';
 export const ADVICE: Record<RefusalCode, string> = {
   'already-right-sized': 'Nothing. The size fits the load, or the resource opted out with the tag terratrim:ignore.',
   'insufficient-data':
-    'Wait until there are at least 14 days of metrics on the current size, without large gaps. docs/rules.md says which data counts.',
+    'Wait until there are 14 days of metrics at the current size and performance, without large gaps. docs/rules.md says which data counts.',
   'evaluation-failed': 'Look at the message, fix the cause and run this again.',
   'missing-memory-metric':
     'Install the CloudWatch agent on the instance (Linux only) and let it publish memory use, then wait 14 days.',

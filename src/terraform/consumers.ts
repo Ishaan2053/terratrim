@@ -1,8 +1,8 @@
+import { attempt, Refused } from '../core/refused.js';
 import type { Block } from '../hcl/ast.js';
 import type { Configuration, Holder, Scope } from './configuration.js';
 import { rejectOutsideUse } from './outside-callers.js';
 import { rejectReaders } from './readers.js';
-import { attempt, Refused } from './refused.js';
 import { ROOT_BLOCK } from './root-volume.js';
 import { at, attributesIn, type Named, plainName } from './syntax.js';
 

@@ -1,7 +1,8 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { CATALOG, type Catalog } from '../../core/ports.js';
+import { Refused } from '../../core/refused.js';
 import type { Guard, MetricName } from '../../core/types.js';
-import { type CostRule, CostRuleFor, type CostRuleInput, type Proposal, Refused } from '../cost-rule.js';
+import { type CostRule, CostRuleFor, type CostRuleInput, type Proposal } from '../cost-rule.js';
 import {
   GIB,
   gib,

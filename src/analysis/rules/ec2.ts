@@ -1,6 +1,7 @@
 import type { Catalog, InstanceSpec } from '../../core/ports.js';
+import { Refused } from '../../core/refused.js';
 import type { Evidence, Guard, ManagedResource } from '../../core/types.js';
-import { type CostRuleInput, Refused } from '../cost-rule.js';
+import { type CostRuleInput } from '../cost-rule.js';
 import {
   gbps,
   guard,
@@ -16,7 +17,7 @@ import {
 
 /** Advertised bandwidth is a best case that depends on flow count and packet size. */
 const MAX_NETWORK_SHARE = 0.7;
-/** Safe on any size: the smallest baseline AWS publishes is 0.39 Gbps. Used where it publishes none. */
+/** Used where AWS publishes no baseline. The smallest it does publish is 0.39 Gbps, not counting burstable types. */
 const MAX_UNKNOWN_BASELINE_GBPS = 0.25;
 
 export const INSTANCE_CAVEATS = {

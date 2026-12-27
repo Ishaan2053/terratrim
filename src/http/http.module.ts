@@ -66,7 +66,7 @@ export interface HttpModuleOptions extends Pick<ModuleMetadata, 'imports'> {
   ],
 })
 export class HttpModule {
-  /** `imports` must export CHANGE_STORE and JobsService. */
+  /** `imports` must export CHANGE_STORE, NOTIFICATION_OUTBOX and JobsService. */
   static register({ imports = [], apiToken }: HttpModuleOptions): DynamicModule {
     return {
       module: HttpModule,

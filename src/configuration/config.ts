@@ -2,12 +2,23 @@ import { readFileSync } from 'node:fs';
 import { posix, resolve } from 'node:path';
 import { z } from 'zod';
 import type { WorkflowOptions } from '../changes/changes.module-definition.js';
+import type { ChangeState } from '../core/lifecycle.js';
 import { HOUR_MS } from '../core/time.js';
 import type { GitHubCredentials } from '../github/auth.js';
 
 type Env = Readonly<Record<string, string | undefined>>;
 
 const WEEK_MINUTES = 7 * 24 * 60;
+
+/** What a webhook can be told about: somebody should look at the change, or it has its result. */
+const NOTIFIABLE_STATES = [
+  'pr_open',
+  'regressed',
+  'revert_open',
+  'verified',
+  'inconclusive',
+  'stalled',
+] as const satisfies readonly ChangeState[];
 
 // Messages are written out here because they must never contain the value: people paste tokens into the wrong place.
 const whole = (min: number, max: number) => {
@@ -74,6 +85,10 @@ const schema = z
     deployDeadlineHours: whole(1, 24 * 60).default(14 * 24),
     scanIntervalMinutes: whole(5, WEEK_MINUTES).default(24 * 60),
     advanceIntervalMinutes: whole(1, WEEK_MINUTES).default(5),
+    webhookFormat: z.enum(['json', 'slack'], { error: 'must be json or slack' }).default('json'),
+    webhookStates: list(z.enum(NOTIFIABLE_STATES, { error: `must be one of ${NOTIFIABLE_STATES.join(', ')}` }))
+      .min(1, { error: 'must name at least one state' })
+      .default([...NOTIFIABLE_STATES]),
   })
   .refine((c) => c.watchDeadlineHours > c.soakHours, {
     path: ['watchDeadlineHours'],
@@ -94,7 +109,7 @@ const NUMBERS = new Set<string>([
   'scanIntervalMinutes',
   'advanceIntervalMinutes',
 ]);
-const LISTS = new Set<string>(['varFiles', 'state', 'allowedHosts']);
+const LISTS = new Set<string>(['varFiles', 'state', 'allowedHosts', 'webhookStates']);
 
 /** `maxOpenPrs` -> `TERRATRIM_MAX_OPEN_PRS`. */
 export const variableFor = (key: string): string => `TERRATRIM_${key.replace(/[A-Z]/g, '_$&').toUpperCase()}`;
@@ -148,6 +163,15 @@ export interface ServiceSettings {
   config: ServiceConfig;
   credentials: GitHubCredentials;
   apiToken: string | null;
+  /** Null if nobody is to be notified. */
+  webhook: WebhookSettings | null;
+}
+
+export interface WebhookSettings {
+  /** A secret: whoever knows it can post. Never log it. */
+  url: string;
+  /** The key that signs. Null sends unsigned. */
+  secret: Buffer | null;
 }
 
 /** Everything `serve` needs. Checked before Nest is loaded, so that a mistake is answered at once and in plain words. */
@@ -164,7 +188,12 @@ export function loadServiceSettings(env: Env, cwd: string): ServiceSettings {
       `Missing configuration\n${missing.join('\n')}\nSet the variables, or put repo and state in terratrim.json. See docs/configuration.md`,
     );
   }
-  return { config: { ...config, repo }, credentials: loadCredentials(env, cwd), apiToken: loadApiToken(env) };
+  return {
+    config: { ...config, repo },
+    credentials: loadCredentials(env, cwd),
+    apiToken: loadApiToken(env),
+    webhook: loadWebhook(env),
+  };
 }
 
 /** From the environment only, like the other credentials, and kept out of `AppConfig` so that few providers can see it. */
@@ -176,6 +205,30 @@ export function loadApiToken(env: Env): string | null {
     throw new Error('TERRATRIM_API_TOKEN must have at least 32 letters, digits or -._~+/ characters');
   }
   return token;
+}
+
+/** From the environment only: the address of an incoming webhook is all that it takes to post there. */
+export function loadWebhook(env: Env): WebhookSettings | null {
+  const url = env['TERRATRIM_WEBHOOK_URL']?.trim();
+  const secret = env['TERRATRIM_WEBHOOK_SECRET']?.trim();
+  if (!url) {
+    if (secret) throw new Error('TERRATRIM_WEBHOOK_SECRET is set but TERRATRIM_WEBHOOK_URL is not');
+    return null;
+  }
+  const parsed = URL.canParse(url) ? new URL(url) : null;
+  if (!parsed || !/^https?:$/.test(parsed.protocol) || parsed.username || parsed.password) {
+    throw new Error('TERRATRIM_WEBHOOK_URL must be an http or https URL without a user name or password');
+  }
+  if (!secret) return { url, secret: null };
+  // The form that Standard Webhooks libraries expect. Buffer.from would quietly skip what is not base64.
+  const encoded = secret.replace(/^whsec_/, '');
+  const key = Buffer.from(encoded, 'base64');
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(encoded) || key.length < 24) {
+    throw new Error(
+      'TERRATRIM_WEBHOOK_SECRET must be at least 24 bytes in base64, as `openssl rand -base64 32` prints',
+    );
+  }
+  return { url, secret: key };
 }
 
 const hasCredentials = (env: Env): boolean => Boolean(env['GITHUB_TOKEN']?.trim() || env['GITHUB_APP_ID']?.trim());

@@ -16,6 +16,7 @@ export const CLOUD = Symbol('Cloud');
 export const FORGE = Symbol('Forge');
 export const STATE_SOURCE = Symbol('StateSource');
 export const CHANGE_STORE = Symbol('ChangeStore');
+export const NOTIFICATION_OUTBOX = Symbol('NotificationOutbox');
 export const CATALOG = Symbol('Catalog');
 export const CLOCK = Symbol('Clock');
 
@@ -153,6 +154,32 @@ export interface ChangeStore {
   deployments(id: string): Deployment[];
   /** Inserts or replaces by key. Does nothing if the change is no longer in `state`. */
   saveDeployments(id: string, state: ChangeState, deployments: readonly Deployment[]): void;
+}
+
+/**
+ * Moves that still have to be announced to a webhook. The store records them together with the move itself, so that a crash
+ * can lose neither. Not part of `ChangeStore`, because the workflow must not know about it.
+ */
+export interface NotificationOutbox {
+  /**
+   * Takes the notification that has been due the longest and counts an attempt. Nobody gets it again before `until`, by
+   * which time the attempt must be over. Null if none is due.
+   */
+  claim(now: number, until: number): ClaimedNotification | null;
+  /** Forgets the notification. */
+  delivered(id: string): void;
+  postpone(id: string, until: number): void;
+  /** Not offered again, but still counted. */
+  giveUp(id: string, at: number): void;
+  counts(): { pending: number; givenUp: number };
+}
+
+export interface ClaimedNotification {
+  /** The same for every attempt, so that receivers can recognise a repetition. */
+  id: string;
+  /** 1 for the first. */
+  attempt: number;
+  event: ChangeEvent;
 }
 
 /** A place in the order of `ids`. */

@@ -42,6 +42,33 @@ describe('renderChangePr', () => {
     expect(renderRevertPr(inserted).body).toContain('| `iops` | `4000` | not set |');
   });
 
+  it('names every figure that is lowered, and says that closing it decides about the attributes', () => {
+    const lowered = change();
+    lowered.recommendations[0]!.changes = [
+      { attribute: 'iops', from: 10_000, to: 3000 },
+      { attribute: 'throughput', from: 1000, to: 125 },
+    ];
+    const { title, body, commitMessage } = renderChangePr(lowered);
+    const subject = 'module.api["eu"].aws_instance.web[0] to iops 3000, throughput 125';
+    expect(title).toBe(`Resize ${subject} (saves about $70.08/month)`);
+    expect(commitMessage).toContain(`Resize ${subject}\n`);
+    expect(renderRevertPr(lowered).title).toBe(`Revert resize of ${subject}`);
+    expect(body).toContain('will not suggest lowering these attributes of these resources again, to any figure.');
+    expect(body).not.toContain('this size');
+    expect(renderChangePr(change()).body).toContain('will not suggest this size for these resources again.');
+  });
+
+  it('names a volume type without the figures that come with it', () => {
+    const migrated = change();
+    migrated.recommendations[0]!.changes = [
+      { attribute: 'type', from: 'gp2', to: 'gp3' },
+      { attribute: 'iops', from: null, to: 3000 },
+    ];
+    const { title, body } = renderChangePr(migrated);
+    expect(title).toContain('web[0] to gp3 (saves');
+    expect(body).toContain('will not suggest this size');
+  });
+
   it('stays within GitHub limits for a very large group', () => {
     const large = change();
     const template = large.recommendations[0]!;

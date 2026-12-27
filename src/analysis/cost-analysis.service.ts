@@ -1,6 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { Refused } from '../core/refused.js';
 import type { MetricName, ResourceKind, RuleResult, TimeRange } from '../core/types.js';
-import { type CostRule, type CostRuleInput, type Proposal, Refused } from './cost-rule.js';
+import { type CostRule, type CostRuleInput, NotApplicable, type Proposal } from './cost-rule.js';
 import { CostRuleRegistry } from './cost-rule.registry.js';
 
 export interface AnalysisInput extends CostRuleInput {
@@ -27,7 +28,7 @@ export class CostAnalysisService {
       return { ok: true, recommendation: { resource, ...best(this.rules.for(resource.kind), input, certain) } };
     } catch (error) {
       if (!(error instanceof Refused)) throw error;
-      return { ok: false, refusal: { address: resource.address, code: error.code, detail: error.detail } };
+      return { ok: false, refusal: { address: resource.address, code: error.code, detail: error.message } };
     }
   }
 }
@@ -47,7 +48,7 @@ function best(rules: readonly CostRule[], input: CostRuleInput, certain = input.
       if (!winner || proposal.monthlySavingUsd > winner.monthlySavingUsd) winner = proposal;
     } catch (error) {
       if (!(error instanceof Refused)) throw error;
-      refused ??= error;
+      if (!refused || (refused instanceof NotApplicable && !(error instanceof NotApplicable))) refused = error;
     }
   }
   if (winner) return winner;

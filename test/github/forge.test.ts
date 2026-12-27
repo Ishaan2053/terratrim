@@ -18,7 +18,7 @@ afterEach(() => hub.stop());
 function forge(options: GitHubForgeOptions = {}, token = 'test-token'): GitHubForge {
   return new GitHubForge(
     createOctokit({ token }, { baseUrl: hub.url }),
-    { owner: 'acme', repo: 'infra', baseBranch: 'main', rootDir: 'live' },
+    { owner: 'acme', repo: 'infra', baseBranch: 'main' },
     {
       now: () => NOW,
       sleep: async (ms) => {
@@ -193,7 +193,7 @@ describe('readFiles', () => {
         active--;
       }
     });
-    const config = { owner: 'acme', repo: 'infra', baseBranch: 'main', rootDir: '.' };
+    const config = { owner: 'acme', repo: 'infra', baseBranch: 'main' };
     const f = new GitHubForge(octokit, config, { concurrency: 3 });
     expect((await f.readFiles(await f.headCommit())).size).toBe(12);
     expect(peak).toBe(3);

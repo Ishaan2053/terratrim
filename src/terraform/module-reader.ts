@@ -1,10 +1,10 @@
 import { posix } from 'node:path';
+import { attempt, Refused } from '../core/refused.js';
 import type { FileSet } from '../core/types.js';
 import type { Attribute, Block, HclFile } from '../hcl/ast.js';
 import { HclSyntaxError } from '../hcl/ast.js';
 import { parseHcl } from '../hcl/index.js';
 import { isModuleFile, isTerraformPath } from './files.js';
-import { attempt, Refused } from './refused.js';
 import { at, type Located, rejectRepeatedAttributes } from './syntax.js';
 
 /** One directory of `.tf` files. Shared by every call to it. */

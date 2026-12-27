@@ -1,9 +1,9 @@
+import { attempt, Refused } from '../core/refused.js';
 import type { ManagedResource, PlannedEdit, Recommendation, Refusal, SourceEdit, TraceHop } from '../core/types.js';
 import { compare, keyOf, list } from './addresses.js';
 import { caveatsFor } from './caveats.js';
 import { Configuration, findPlace } from './configuration.js';
 import { type Draft, Drafter, type Insertion, rejectIgnored } from './draft.js';
-import { attempt, Refused } from './refused.js';
 import { checkRootModule } from './root-module.js';
 import { sourceName } from './root-volume.js';
 import { at, attributeOf } from './syntax.js';

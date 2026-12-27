@@ -1,19 +1,21 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { CATALOG, type Catalog } from '../../core/ports.js';
+import { Refused } from '../../core/refused.js';
 import type { AttributeChange, MetricName } from '../../core/types.js';
 import { nestedBlock } from '../../terraform/root-volume.js';
-import { type CostRule, CostRuleFor, type CostRuleInput, type Proposal, Refused } from '../cost-rule.js';
+import { type CostRule, CostRuleFor, type CostRuleInput, type Proposal } from '../cost-rule.js';
 import {
-  arrivalGuard,
-  guard,
-  LIST_PRICE_CAVEAT,
-  load,
-  monthlySaving,
-  requireRegionalPrice,
-  round,
-  SATURATED_SHARE,
-  text,
-} from './sizing.js';
+  BUSIEST_MINUTE_CAVEAT,
+  GP3_BASE_IOPS,
+  GP3_BASE_THROUGHPUT,
+  GP3_THROUGHPUT_PER_IOPS,
+  gp3Cost,
+  MODIFICATION_CAVEAT,
+  observedPeaks,
+  provision,
+  volumeOf,
+} from './gp3.js';
+import { arrivalGuard, guard, LIST_PRICE_CAVEAT, monthlySaving, round, SATURATED_SHARE } from './sizing.js';
 
 // Volume limits: https://docs.aws.amazon.com/ebs/latest/userguide/general-purpose.html
 const GP2_BURST_IOPS = 3000;
@@ -21,14 +23,9 @@ const GP2_MAX_IOPS = 16_000;
 const GP2_SMALL_VOLUME_GIB = 170;
 const GP2_SMALL_THROUGHPUT = 128;
 const GP2_MAX_THROUGHPUT = 250;
-const GP3_BASE_IOPS = 3000;
-const GP3_BASE_THROUGHPUT = 125;
 const GP3_MAX_IOPS = 80_000;
 const GP3_MAX_THROUGHPUT = 2000;
 const GP3_IOPS_PER_GIB = 500;
-const GP3_THROUGHPUT_PER_IOPS = 0.25;
-/** Metrics average over a minute at best, so real peaks are higher than observed ones. */
-const EBS_HEADROOM = 1.2;
 
 @Injectable()
 @CostRuleFor({ kind: 'ebs' })
@@ -44,17 +41,8 @@ export class Gp3MigrationRule implements CostRule {
 
   evaluate(input: CostRuleInput): Proposal {
     const { resource } = input;
-    const type = text(resource, 'type');
-    if (type !== 'gp2') throw new Refused('already-right-sized', `Volume type is ${type ?? 'unknown'}, not gp2`);
-    const size = resource.attributes['size'];
-    if (typeof size !== 'number' || !(size > 0)) throw new Refused('unknown-type', 'Volume size is missing from state');
-    requireRegionalPrice(resource);
-    const prices = this.catalog.ebs(resource.region);
-    if (!prices) throw new Refused('no-saving', `No EBS price for ${resource.region}`);
-
-    const minute = busiestMinute(input);
-    const peakIops = Math.max(load(input, 'volume_iops').max, minute?.iops ?? 0);
-    const peakThroughput = Math.max(load(input, 'volume_throughput_mibps').max, minute?.throughput ?? 0);
+    const { size, prices } = volumeOf(this.catalog, resource, 'gp2');
+    const { minute, iops: peakIops, throughput: peakThroughput } = observedPeaks(input);
     const gp2Iops = Math.max(GP2_BURST_IOPS, Math.min(GP2_MAX_IOPS, 3 * size));
     const gp2Throughput = size <= GP2_SMALL_VOLUME_GIB ? GP2_SMALL_THROUGHPUT : GP2_MAX_THROUGHPUT;
 
@@ -84,35 +72,34 @@ export class Gp3MigrationRule implements CostRule {
     }
 
     const gp2Cost = size * prices.gp2GiBMonth;
-    const gp3Cost =
-      size * prices.gp3GiBMonth +
-      (iops - GP3_BASE_IOPS) * prices.gp3IopsMonth +
-      (throughput - GP3_BASE_THROUGHPUT) * prices.gp3ThroughputMonth;
+    const newCost = gp3Cost(prices, size, iops, throughput);
 
     const changes: AttributeChange[] = [{ attribute: 'type', from: 'gp2', to: 'gp3' }];
     const caveats = [
       LIST_PRICE_CAVEAT,
       minute
-        ? 'Observed peaks are averages over the busiest minute. Shorter bursts are covered only by the headroom.'
+        ? BUSIEST_MINUTE_CAVEAT
         : 'AWS publishes no figures per minute for this volume, so observed peaks are averages over each period. The IOPS of gp2 are kept, but short throttling of throughput would go unnoticed, before and after the change.',
-      'AWS limits how soon a volume can be modified again, so a revert may have to wait.',
+      MODIFICATION_CAVEAT,
     ];
     // Always written, even at the gp3 baseline. aws_ebs_volume.iops is optional and computed, and the provider sends the
     // value from state when the type changes. That is the gp2 figure, which gp3 may reject or charge extra for:
     // https://github.com/hashicorp/terraform-provider-aws/blob/main/internal/service/ec2/ebs_volume.go
     changes.push({ attribute: 'iops', from: null, to: iops });
-    if (throughput > GP3_BASE_THROUGHPUT) changes.push({ attribute: 'throughput', from: null, to: throughput });
+    // Written as well, because AWS may otherwise provision, and bill, the 250 MiB/s that gp2 had. The guide says so and the API
+    // reference says 125: https://docs.aws.amazon.com/ebs/latest/userguide/ebs-modify-volume.html
+    changes.push({ attribute: 'throughput', from: null, to: throughput });
 
     return {
       changes,
-      monthlySavingUsd: monthlySaving(gp2Cost, gp3Cost),
+      monthlySavingUsd: monthlySaving(gp2Cost, newCost),
       evidence: [
         { label: 'IOPS', observed: `peak ${round(peakIops)}`, limit: `${iops} on gp3` },
         { label: 'Throughput', observed: `peak ${round(peakThroughput)} MiB/s`, limit: `${throughput} MiB/s on gp3` },
         {
           label: 'Monthly cost',
           observed: `$${gp2Cost.toFixed(2)}`,
-          projected: `$${gp3Cost.toFixed(2)}`,
+          projected: `$${newCost.toFixed(2)}`,
         },
       ],
       caveats,
@@ -130,20 +117,5 @@ export class Gp3MigrationRule implements CostRule {
             ),
       ],
     };
-  }
-}
-
-/** Headroom beyond what gp2 itself can deliver would buy performance the workload never had. */
-function provision(peak: number, gp2Ceiling: number): number {
-  return Math.ceil(Math.max(peak, Math.min(peak * EBS_HEADROOM, gp2Ceiling)));
-}
-
-/** Null where AWS does not publish it, for example on instances that are not Nitro. */
-function busiestMinute(input: CostRuleInput): { iops: number; throughput: number } | null {
-  try {
-    return { iops: load(input, 'volume_peak_iops').max, throughput: load(input, 'volume_peak_throughput_mibps').max };
-  } catch (error) {
-    if (error instanceof Refused) return null;
-    throw error;
   }
 }

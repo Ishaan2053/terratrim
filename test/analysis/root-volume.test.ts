@@ -100,7 +100,7 @@ it('goes through the whole workflow, from the scan to a verified change', async 
 
   repo.merge(1);
   expect(repo.files.get('main.tf')).toBe(
-    source.replace('volume_type = "gp2"', 'volume_type = "gp3"\n    iops        = 3000'),
+    source.replace('volume_type = "gp2"', 'volume_type = "gp3"\n    iops        = 3000\n    throughput  = 125'),
   );
   await workflow.advance();
   await workflow.advance();

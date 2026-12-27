@@ -43,13 +43,15 @@ export class Explainer {
       const reason = { code: 'evaluation-failed', detail, advice: ADVICE['evaluation-failed'] } as const;
       return { ...unknown, outcome: 'not-checked', reason, rootVolume };
     }
-    const { trail, problem } = await this.trace(resource, resources);
+    const proposal = await this.measure(resource);
+    const attribute = proposal?.changes.find(({ from }) => from !== null)?.attribute ?? SIZE[resource.kind];
+    const { trail, problem } = await this.trace(resource, attribute, resources);
     const { code, detail } = refusal;
     return {
       ...unknown,
       outcome: 'left-alone',
       reason: { code, detail, advice: ADVICE[code] },
-      proposal: await this.measure(resource),
+      proposal,
       trail,
       sourceProblem: problem === detail ? null : problem,
       rootVolume,
@@ -70,18 +72,19 @@ export class Explainer {
    */
   private async trace(
     resource: ManagedResource,
+    attribute: string,
     resources: ManagedResource[],
   ): Promise<{ trail: TraceHop[]; problem: string | null }> {
-    const attribute = SIZE[resource.kind];
     const from = resource.attributes[attribute];
-    if (typeof from !== 'string') return { trail: [], problem: `The state has no ${attribute} for it` };
+    if (typeof from !== 'string' && typeof from !== 'number')
+      return { trail: [], problem: `The state has no ${attribute} for it` };
     const alike = resources.filter(({ kind, attributes }) => kind === resource.kind && attributes[attribute] === from);
     const { plans, refusals } = this.planner.plan({
       files: await this.forge.readFiles(await this.forge.headCommit()),
       resources,
       recommendations: alike.map((item) => ({
         resource: item,
-        changes: [{ attribute, from, to: `${from}-changed` }],
+        changes: [{ attribute, from, to: typeof from === 'number' ? from + 1 : `${from}-changed` }],
         monthlySavingUsd: 0,
         evidence: [],
         caveats: [],

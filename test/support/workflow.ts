@@ -66,7 +66,6 @@ export async function createWorkflow(
             owner: 'unused',
             repo: 'unused',
             baseBranch: 'unused',
-            rootDir: 'unused',
           }),
           TerraformModule.register({ locations: [], cwd: '.', region: 'unused' }),
           PersistenceModule.register({ path: ':memory:' }),

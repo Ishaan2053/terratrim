@@ -7,6 +7,7 @@ import {
   loadConfig,
   loadCredentials,
   loadServiceSettings,
+  loadWebhook,
   workflowOptions,
 } from '../../src/configuration/config.js';
 
@@ -61,6 +62,10 @@ describe('loadConfig', () => {
     [{ githubUrl: 'https://github.internal/api/v3?token=x' }, /githubUrl/],
     [{ scanIntervalMinutes: 60 * 24 * 30 }, /scanIntervalMinutes/],
     [{ allowedHosts: ['http://terratrim.internal'] }, /allowedHosts/],
+    [{ webhookFormat: 'xml' }, /webhookFormat must be json or slack/],
+    [{ webhookStates: ['merged'] }, /webhookStates.* must be one of pr_open, /],
+    [{ webhookStates: [] }, /webhookStates/],
+    [{ webhookUrl: 'https://hooks.example' }, /unknown setting "webhookUrl"/],
     [{ apiToken: 'x'.repeat(40) }, /unknown setting "apiToken"/],
   ])('rejects %j', (content, message) => {
     file(content);
@@ -129,5 +134,31 @@ describe('loadApiToken', () => {
       const attempt = () => loadApiToken({ TERRATRIM_API_TOKEN: token });
       expect(attempt).toThrow(/^(?!.*SECRET).*TERRATRIM_API_TOKEN must have at least 32/);
     }
+  });
+});
+
+describe('loadWebhook', () => {
+  const url = 'https://hooks.example/services/T0/B0/x?key=y';
+  const key = Buffer.alloc(24, 1);
+
+  it('is optional, and reads a secret with or without its usual prefix', () => {
+    expect(loadWebhook({ TERRATRIM_WEBHOOK_URL: ' ' })).toBeNull();
+    expect(loadWebhook({ TERRATRIM_WEBHOOK_URL: url })).toEqual({ url, secret: null });
+    for (const secret of [key.toString('base64'), `whsec_${key.toString('base64')}`]) {
+      const env = { TERRATRIM_WEBHOOK_URL: url, TERRATRIM_WEBHOOK_SECRET: secret };
+      expect(loadWebhook(env)?.secret?.equals(key)).toBe(true);
+    }
+  });
+
+  it('rejects what cannot work, without repeating it', () => {
+    for (const bad of ['SECRET', 'ftp://hooks.example/SECRET', 'https://me:SECRET@hooks.example']) {
+      const attempt = () => loadWebhook({ TERRATRIM_WEBHOOK_URL: bad });
+      expect(attempt).toThrow(/^(?!.*SECRET).*TERRATRIM_WEBHOOK_URL must be an http or https URL/);
+    }
+    for (const bad of ['c2hvcnQ=', `not base64! ${'a'.repeat(40)}`]) {
+      const attempt = () => loadWebhook({ TERRATRIM_WEBHOOK_URL: url, TERRATRIM_WEBHOOK_SECRET: bad });
+      expect(attempt).toThrow(/^(?!.*(c2hv|aaaa)).*TERRATRIM_WEBHOOK_SECRET must be at least 24 bytes/);
+    }
+    expect(() => loadWebhook({ TERRATRIM_WEBHOOK_SECRET: 'x' })).toThrow(/TERRATRIM_WEBHOOK_URL is not/);
   });
 });

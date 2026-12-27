@@ -1,7 +1,7 @@
 import { posix } from 'node:path';
+import { Refused } from '../core/refused.js';
 import type { SourceEdit } from '../core/types.js';
 import type { Attribute, Block, Body, Expression, HclFile } from '../hcl/ast.js';
-import { Refused } from './refused.js';
 
 export interface Located<T> {
   file: HclFile;

@@ -62,6 +62,8 @@ current directory and TERRATRIM_* variables, which win. Required:
   TERRATRIM_STATE    Terraform state files or s3://bucket/key, separated by commas
   GITHUB_TOKEN       Or GITHUB_APP_ID, GITHUB_APP_INSTALLATION_ID and GITHUB_APP_PRIVATE_KEY_FILE
 
+To tell a webhook or Slack about regressions and other news, set TERRATRIM_WEBHOOK_URL.
+
 It starts as a dry run, which opens nothing. Set TERRATRIM_DRY_RUN=false when you like what you see.
 The status page is on http://127.0.0.1:3000. It has no login unless TERRATRIM_API_TOKEN is set, so think before you
 set TERRATRIM_HOST. docs/configuration.md lists every setting.

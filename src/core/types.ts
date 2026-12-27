@@ -91,20 +91,22 @@ export type RuleResult = { ok: true; recommendation: Recommendation } | { ok: fa
 
 // ---------------------------------------------------------------- metrics
 
-export type MetricName =
-  | 'cpu_percent'
-  | 'memory_used_percent'
-  | 'freeable_memory_bytes'
-  | 'db_connections'
-  | 'read_latency_seconds'
-  | 'write_latency_seconds'
-  | 'network_bytes_per_second'
-  | 'status_check_failed'
-  | 'volume_iops'
-  | 'volume_throughput_mibps'
+export const METRIC_NAMES = [
+  'cpu_percent',
+  'memory_used_percent',
+  'freeable_memory_bytes',
+  'db_connections',
+  'read_latency_seconds',
+  'write_latency_seconds',
+  'network_bytes_per_second',
+  'status_check_failed',
+  'volume_iops',
+  'volume_throughput_mibps',
   /** The busiest minute of the period. Only volumes on Nitro instances have these. */
-  | 'volume_peak_iops'
-  | 'volume_peak_throughput_mibps';
+  'volume_peak_iops',
+  'volume_peak_throughput_mibps',
+] as const;
+export type MetricName = (typeof METRIC_NAMES)[number];
 
 export interface DataPoint {
   /** Epoch milliseconds, start of the period. */
@@ -173,7 +175,7 @@ export interface PlannedEdit {
 // ---------------------------------------------------------------- changes
 
 export interface Change {
-  /** Deterministic: hash of repo + sorted affected addresses + target changes + baseCommit. */
+  /** Deterministic: hash of root directory, base commit and wanted values per address. Not of the repository. */
   id: string;
   state: ChangeState;
   createdAt: number;
@@ -184,7 +186,7 @@ export interface Change {
   plan: PlannedEdit;
   prNumber: number | null;
   mergeCommit: string | null;
-  /** When the watched resources were all seen live at their target for the first time. */
+  /** When the last of the resources that reached their target was first seen there. Others may be missing: see `reason`. */
   deployedAt: number | null;
   revertPrNumber: number | null;
   /** Why we entered the current state, for humans. */

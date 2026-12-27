@@ -298,8 +298,9 @@ describe('ebs', () => {
     accepted(ebs(size), load(iops, mibps)).changes.map((c) => [c.attribute, c.from, c.to]);
   const type = ['type', 'gp2', 'gp3'];
 
-  it('states the baseline IOPS, because the provider would otherwise send the gp2 figure from state', () => {
-    const baseline = [type, ['iops', null, 3000]];
+  // Without IOPS the provider sends the gp2 figure from state. Without throughput AWS may provision, and bill, that of gp2.
+  it('always states IOPS and throughput, also at the baseline', () => {
+    const baseline = [type, ['iops', null, 3000], ['throughput', null, 125]];
     expect(changes(100, 500, 20)).toEqual(baseline);
     expect(accepted(ebs(100)).monthlySavingUsd).toBe(2);
     // The headroom would pass 3000 IOPS, but a burst on gp2 cannot.

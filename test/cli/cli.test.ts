@@ -223,6 +223,7 @@ describe('over the AWS wire formats', { timeout: 60_000 }, () => {
       'DescribeEvents',
       'DescribeInstances',
       'DescribeVolumes',
+      'DescribeVolumesModifications',
       'GetMetricData',
       'GetObject',
       'ListMetrics',

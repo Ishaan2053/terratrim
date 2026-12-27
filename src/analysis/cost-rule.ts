@@ -1,13 +1,6 @@
 import { DiscoveryService } from '@nestjs/core';
-import type {
-  ManagedResource,
-  MetricName,
-  Recommendation,
-  RefusalCode,
-  ResourceKind,
-  Series,
-  TimeRange,
-} from '../core/types.js';
+import { Refused } from '../core/refused.js';
+import type { ManagedResource, MetricName, Recommendation, ResourceKind, Series, TimeRange } from '../core/types.js';
 
 export interface CostRuleInput {
   resource: ManagedResource;
@@ -30,11 +23,5 @@ export interface CostRule {
 /** `order`, 0 by default, must differ between the rules of a kind. The lowest wins ties and explains refusals. */
 export const CostRuleFor = DiscoveryService.createDecorator<{ kind: ResourceKind; order?: number }>();
 
-export class Refused extends Error {
-  constructor(
-    readonly code: RefusalCode,
-    readonly detail: string,
-  ) {
-    super(detail);
-  }
-}
+/** The rule is for another type of the same kind. Its refusal only counts if every rule says so. */
+export class NotApplicable extends Refused {}

@@ -3,8 +3,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, expect, it } from 'vitest';
 import { LEASE_MS } from '../../src/changes/workflow-lease.js';
+import { loadConfig } from '../../src/configuration/config.js';
 import { type ChangeState, TERMINAL_STATES } from '../../src/core/lifecycle.js';
 import type { Change } from '../../src/core/types.js';
+import type { Notification } from '../../src/notifications/notification.js';
+import { NotificationDelivery } from '../../src/notifications/notification-delivery.service.js';
+import type { WebhookClient } from '../../src/notifications/webhook-client.js';
 import { SqliteChangeStore } from '../../src/persistence/sqlite-change-store.js';
 import { createWorkflow } from '../support/workflow.js';
 import { config, HOUR, portsOf, simplified, World } from './world.js';
@@ -12,6 +16,9 @@ import { config, HOUR, portsOf, simplified, World } from './world.js';
 const dir = mkdtempSync(join(tmpdir(), 'terratrim-crash-'));
 let files = 0;
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+const appConfig = loadConfig({}, import.meta.dirname);
+const NOTIFIED: readonly ChangeState[] = appConfig.webhookStates;
 
 export const freshPath = () => join(dir, `${files++}.db`);
 
@@ -103,9 +110,29 @@ function storyOf({ regress }: Scenario): Story {
 async function live(scenario: Scenario, killAt: number, { world, act }: Story = storyOf(scenario)) {
   const path = freshPath();
   const killer = new Killer(killAt);
-  let store = new SqliteChangeStore(path, { sync: false });
+  const open = () => new SqliteChangeStore(path, { sync: false, notify: NOTIFIED });
+  let store = open();
+  /** What the receiver got. It outlives the process, like the world. */
+  const received: Notification[] = [];
+  const receiver: Pick<WebhookClient, 'send'> = {
+    send: async (notification) => {
+      received.push(notification);
+    },
+  };
+  const deliveryOf = (wrapped: boolean) => {
+    const wrap = <T extends object>(target: T) => (wrapped ? killer.wrap(target) : target);
+    const client = wrap(receiver) as WebhookClient;
+    return new NotificationDelivery(wrap(store.outbox), wrap(store), world.clock, appConfig, client);
+  };
   for (const branch of scenario.leftovers ?? []) world.branches.set(branch, new Map([['main.tf', '# something else']]));
   world.betweenBranchAndPr = () => killer.at('ensurePullRequest');
+  // Inside the transaction that moves a change, where throwing undoes as much as dying would.
+  const { outbox } = store;
+  const record = outbox.record.bind(outbox);
+  outbox.record = (...move) => {
+    killer.at('transition');
+    record(...move);
+  };
   const start = (wrapped: boolean) => {
     const ports = portsOf(world, store);
     return createWorkflow(
@@ -117,12 +144,13 @@ async function live(scenario: Scenario, killAt: number, { world, act }: Story = 
     );
   };
   let workflow = await start(true);
+  let delivery = deliveryOf(true);
   let restarted = false;
   let state: ChangeState | undefined;
 
   for (let tick = 0; tick < 60; tick++) {
     let died = false;
-    for (const run of [() => workflow.scan(), () => workflow.advance()]) {
+    for (const run of [() => workflow.scan(), () => workflow.advance(), () => delivery.deliver()]) {
       await run().catch((error: unknown) => {
         if (!killer.dead) throw error;
       });
@@ -131,10 +159,11 @@ async function live(scenario: Scenario, killAt: number, { world, act }: Story = 
         died = true;
         if (scenario.fastPeople) people(world);
         store.close();
-        store = new SqliteChangeStore(path, { sync: false });
+        store = open();
         if (scenario.colleague) world.commit({ 'main.tf': `# a note\n${world.head.files.get('main.tf')}` });
         world.betweenBranchAndPr = () => {};
         workflow = await start(false);
+        delivery = deliveryOf(false);
         world.now += LEASE_MS;
       }
     }
@@ -150,8 +179,27 @@ async function live(scenario: Scenario, killAt: number, { world, act }: Story = 
   const events = (changes[0] ? store.events(changes[0].id) : [])
     .filter(({ from, to }) => from !== to)
     .map(({ to }) => to);
+  const announced = changes
+    .flatMap(({ id }) => store.events(id))
+    .filter(({ from, to }) => from !== to && NOTIFIED.includes(to));
+  const { pending } = store.outbox.counts();
   store.close();
-  return { world, killer, changes, events };
+  return { world, killer, changes, events, notifications: { received, announced, pending } };
+}
+
+/** Every move that should be announced was received, and what was received twice can be told by its id. */
+function expectNotified(
+  { received, announced, pending }: Awaited<ReturnType<typeof live>>['notifications'],
+  where: string,
+) {
+  const distinct = [...new Map(received.map((notification) => [notification.id, notification])).values()];
+  expect(
+    distinct.map(({ changeId, state, at }) => ({ changeId, state, at })),
+    where,
+  ).toEqual(announced.map(({ changeId, to, at }) => ({ changeId, state: to, at })));
+  // Only one process died, so at most one notification was sent without being recorded as delivered.
+  expect(received.length - distinct.length, where).toBeLessThanOrEqual(1);
+  expect(pending, where).toBe(0);
 }
 
 /** Also if the change has been dropped. */
@@ -173,6 +221,9 @@ const COMMON = [
   'ensurePullRequest',
   'saveDeployments',
   'releaseLease',
+  'claim',
+  'send',
+  'delivered',
 ];
 
 /** Kills the process at every point of the scenario in turn, one fresh world each. */
@@ -187,11 +238,17 @@ export function killedAtEveryPoint(scenario: Scenario): void {
       expect(points).toContain(`after ${name}`);
     }
     expect(points).toContain('during ensurePullRequest');
+    expect(points).toContain('during transition');
+
+    expectNotified(clean.notifications, 'not killed');
 
     let abandoned = 0;
+    let repeated = 0;
     for (let killAt = 0; killAt < points.length; killAt++) {
-      const { world, killer, changes, events } = await live(scenario, killAt);
+      const { world, killer, changes, events, notifications } = await live(scenario, killAt);
       const where = `killed at ${killAt}, ${points[killAt]}`;
+      expectNotified(notifications, where);
+      repeated += notifications.received.length - notifications.announced.length;
       expect(killer.dead, where).toBe(true);
       expect(changes, where).toHaveLength(1);
       const { id } = changes[0]!;
@@ -211,6 +268,8 @@ export function killedAtEveryPoint(scenario: Scenario): void {
       expect(world.head.files.get('main.tf'), where).toContain(scenario.regress ? 'm5.xlarge' : 'm5.large');
       expect(world.machines.get('web')?.type, where).toBe(scenario.regress ? 'm5.xlarge' : 'm5.large');
     }
+    // Dying between sending and recording has to repeat the notification, or the kill points missed that gap.
+    expect(repeated).toBeGreaterThan(0);
     if (scenario.colleague) expect(abandoned).toBeGreaterThan(0);
   });
 }
@@ -224,6 +283,7 @@ export async function survives(
   const scenario = { regress: false, fastPeople: false, real: false };
   const clean = await live(scenario, -1, tell());
   check(clean, 'not killed');
+  expectNotified(clean.notifications, 'not killed');
   const { points } = clean.killer;
   for (const name of effects) expect(points).toEqual(expect.arrayContaining([`before ${name}`, `after ${name}`]));
   for (let killAt = 0; killAt < points.length; killAt++) {
@@ -231,6 +291,7 @@ export async function survives(
     const where = `killed at ${killAt}, ${points[killAt]}`;
     expect(end.killer.dead, where).toBe(true);
     check(end, where);
+    expectNotified(end.notifications, where);
   }
 }
 

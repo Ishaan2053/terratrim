@@ -4,7 +4,12 @@ import {
   type GetMetricDataCommandInput,
   ListMetricsCommand,
 } from '@aws-sdk/client-cloudwatch';
-import { DescribeInstancesCommand, DescribeVolumesCommand, EC2Client } from '@aws-sdk/client-ec2';
+import {
+  DescribeInstancesCommand,
+  DescribeVolumesCommand,
+  DescribeVolumesModificationsCommand,
+  EC2Client,
+} from '@aws-sdk/client-ec2';
 import { DescribeDBInstancesCommand, DescribeEventsCommand, RDSClient } from '@aws-sdk/client-rds';
 import { mockClient } from 'aws-sdk-client-mock';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -325,14 +330,37 @@ describe('size history', () => {
     });
   });
 
+  // https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_Events.Messages.html
+  it.each([
+    ['RDS-EVENT-0012', 'Applying modification to database instance class', true],
+    ['RDS-EVENT-0014', 'Finished applying modification to DB instance class', true],
+    ['RDS-EVENT-0017', 'Finished applying modification to allocated storage', false],
+    ['RDS-EVENT-0025', 'Finished applying modification to convert to a Multi-AZ DB instance', false],
+  ])('reads %s as documented', async (_, Message, changesClass) => {
+    rds.on(DescribeDBInstancesCommand).resolves({ DBInstances: [{ InstanceCreateTime: new Date(to - 90 * DAY) }] });
+    rds.on(DescribeEventsCommand).resolves({ Events: [{ Message, Date: new Date(to - 3 * DAY) }] });
+    expect((await history('rds')).changedAt).toBe(changesClass ? to - 3 * DAY : null);
+  });
+
   it('separates a database from an earlier one of the same name', async () => {
     rds.on(DescribeDBInstancesCommand).resolves({ DBInstances: [{ InstanceCreateTime: new Date(to - 5 * DAY) }] });
     rds.on(DescribeEventsCommand).resolves({});
     expect((await history('rds')).changedAt).toBe(to - 5 * DAY);
   });
 
-  it('does not ask about volumes, whose metrics are absolute', async () => {
-    expect(await history('ebs')).toEqual(unchanged);
+  // Its metrics are absolute, so a peak from before still counts against a change. But the old limit may have capped them.
+  it.each([
+    ['never modified', [], unchanged],
+    ['modified before the lookback', [{ EndTime: new Date(to - 30 * DAY) }], unchanged],
+    ['modified in the lookback', [{ EndTime: new Date(to - DAY) }], { changedAt: null, knownFrom: to - DAY }],
+    ['still being modified', [{ StartTime: new Date(to - DAY) }], { changedAt: null, knownFrom: to }],
+  ])('vouches for a volume since its last modification: %s', async (_, VolumesModifications, expected) => {
+    ec2.on(DescribeVolumesModificationsCommand).resolves({ VolumesModifications });
+    expect(await history('ebs')).toEqual(expected);
+    // By filter, because asking for the id is an error if there was no modification.
+    expect(ec2.commandCalls(DescribeVolumesModificationsCommand)[0]?.args[0].input).toEqual({
+      Filters: [{ Name: 'volume-id', Values: ['orders'] }],
+    });
   });
 });
 

@@ -7,6 +7,7 @@ import { JUDGE, judge } from './judge.js';
 import { Ec2GenerationRule } from './rules/ec2-generation.rule.js';
 import { Ec2RightsizingRule } from './rules/ec2-rightsizing.rule.js';
 import { Gp3MigrationRule } from './rules/gp3-migration.rule.js';
+import { Gp3ProvisioningRule } from './rules/gp3-provisioning.rule.js';
 import { RdsRightsizingRule } from './rules/rds-rightsizing.rule.js';
 
 @Module({
@@ -16,6 +17,7 @@ import { RdsRightsizingRule } from './rules/rds-rightsizing.rule.js';
     Ec2GenerationRule,
     RdsRightsizingRule,
     Gp3MigrationRule,
+    Gp3ProvisioningRule,
     CostRuleRegistry,
     CostAnalysisService,
     { provide: JUDGE, useValue: judge },

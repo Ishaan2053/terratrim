@@ -1,6 +1,6 @@
+import { Refused } from '../core/refused.js';
 import type { Attribute, Block, HclFile, Reference } from '../hcl/ast.js';
 import type { Configuration, Scope } from './configuration.js';
-import { Refused } from './refused.js';
 import { selectionFrom } from './selection.js';
 import { at, attributeOf, attributesIn } from './syntax.js';
 

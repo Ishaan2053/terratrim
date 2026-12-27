@@ -1,7 +1,7 @@
 import { posix } from 'node:path';
+import { attempt, Refused } from '../core/refused.js';
 import type { Block } from '../hcl/ast.js';
 import type { ModuleReader } from './module-reader.js';
-import { attempt, Refused } from './refused.js';
 import { attributeOf, cleanDir } from './syntax.js';
 
 /** A use of a directory of this repository through the repository's own URL. */
