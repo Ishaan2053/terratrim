@@ -1,0 +1,114 @@
+import type { DataPoint, Guard, Series } from '../core/types.js';
+
+export interface JudgeInput {
+  guards: Guard[];
+  series: Series[];
+  deployedAt: number;
+  now: number;
+  soakMs: number;
+  deadlineMs: number;
+}
+
+export interface Judgement {
+  verdict: 'healthy' | 'regressed' | 'waiting' | 'inconclusive';
+  reason: string;
+}
+
+const MINUTE_MS = 60_000;
+/** Boot, cache warm-up and failover make the first minutes unrepresentative. */
+const SETTLE_MS = 15 * MINUTE_MS;
+/** A shortened watch must not spend most of its time settling. */
+const MAX_SETTLE_SHARE = 0.25;
+/** Lower than the baseline's coverage, because the newest datapoints can still be on their way from CloudWatch. */
+const MIN_COVERAGE = 0.8;
+/** Data that stopped arriving may mean the resource died, so older coverage does not count as healthy. */
+const FRESH_PERIODS = 3;
+const MIN_FRESH_MS = 15 * MINUTE_MS;
+/** Allows timestamp jitter, but not one missing datapoint. */
+const MAX_STEP_PERIODS = 1.5;
+
+export function judge(input: JudgeInput): Judgement {
+  const { guards, now, deployedAt, soakMs, deadlineMs } = input;
+  const start = deployedAt + Math.min(SETTLE_MS, soakMs * MAX_SETTLE_SHARE);
+  const checks = guards.map((guard) => check(guard, input.series, start, now));
+
+  // Checked first and at any age: known harm outranks every question about timing or completeness.
+  for (const { guard, longestBreach, worst } of checks) {
+    if (longestBreach >= guard.sustainedPoints) {
+      return {
+        verdict: 'regressed',
+        reason: `${guard.metric} stayed ${guard.breachWhen} ${format(guard.threshold)} for ${longestBreach} consecutive datapoints (worst ${format(worst)})`,
+      };
+    }
+  }
+
+  const blocker = findBlocker(checks, now - deployedAt, soakMs);
+  if (blocker === null) {
+    return { verdict: 'healthy', reason: 'Every required metric stayed within its limit for the whole watch period' };
+  }
+  return { verdict: now - deployedAt >= deadlineMs ? 'inconclusive' : 'waiting', reason: blocker };
+}
+
+interface Check {
+  guard: Guard;
+  problem: string | null;
+  longestBreach: number;
+  endsInBreach: boolean;
+  worst: number;
+}
+
+function check(guard: Guard, allSeries: Series[], start: number, now: number): Check {
+  const series = allSeries.find((s) => s.metric === guard.metric);
+  const periodMs = (series?.periodSeconds ?? 0) * 1000;
+  const points =
+    periodMs > 0
+      ? // A period still in progress can hide its worst value.
+        (series?.points ?? []).filter((p) => p.t >= start && p.t + periodMs <= now && Number.isFinite(p.v))
+      : [];
+
+  let run = 0;
+  let longestBreach = 0;
+  let worst = guard.threshold;
+  let previous: DataPoint | undefined;
+  for (const point of points) {
+    if (previous && point.t - previous.t > periodMs * MAX_STEP_PERIODS) run = 0;
+    const breached = guard.breachWhen === 'above' ? point.v > guard.threshold : point.v < guard.threshold;
+    run = breached ? run + 1 : 0;
+    longestBreach = Math.max(longestBreach, run);
+    worst = guard.breachWhen === 'above' ? Math.max(worst, point.v) : Math.min(worst, point.v);
+    previous = point;
+  }
+
+  return {
+    guard,
+    problem: dataProblem(guard, points, periodMs, start, now),
+    longestBreach,
+    endsInBreach: run > 0,
+    worst,
+  };
+}
+
+function dataProblem(guard: Guard, points: DataPoint[], periodMs: number, start: number, now: number): string | null {
+  const last = points.at(-1);
+  if (!last) return `No ${guard.metric} data since deployment`;
+  const needed = Math.max(guard.sustainedPoints, Math.ceil(Math.floor((now - start) / periodMs) * MIN_COVERAGE));
+  if (points.length < needed) return `Only ${points.length} of ${needed} needed ${guard.metric} datapoints`;
+  if (now - (last.t + periodMs) > Math.max(FRESH_PERIODS * periodMs, MIN_FRESH_MS)) {
+    return `${guard.metric} data stopped arriving`;
+  }
+  return null;
+}
+
+function findBlocker(checks: Check[], age: number, soakMs: number): string | null {
+  const required = checks.filter((c) => c.guard.required);
+  if (required.length === 0) return 'No required metric to verify the change with';
+  const problem = required.find((c) => c.problem !== null)?.problem;
+  if (problem) return problem;
+  if (age < soakMs) return 'The watch period has not finished';
+  const pending = checks.find((c) => c.endsInBreach);
+  return pending ? `${pending.guard.metric} is past its limit, but not yet for long enough to call` : null;
+}
+
+function format(value: number): string {
+  return String(Number(value.toPrecision(4)));
+}
