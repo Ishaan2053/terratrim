@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import type { Catalog, EbsPrices, InstanceSpec } from '../core/ports.js';
+import { networkBaseline } from './network-baseline.js';
 
 const positive = z.number().positive();
 const spec = z.object({ vcpu: positive, memoryGiB: positive, network: z.string(), localStorage: z.boolean() });
@@ -38,6 +39,9 @@ const EC2_TYPE = /^[a-z0-9-]+\.[a-z0-9-]+$/;
 const RDS_CLASS = /^db\.[a-z0-9-]+\.[a-z0-9-]+$/;
 // The price list does not say how many accelerators a size has, so a step down could silently drop some.
 const ACCELERATED = /^(p|g|gr|inf|trn|dl|vt|f)\d/;
+
+// Flex types promise only 40% of each vCPU, and more most of the time: https://aws.amazon.com/ec2/instance-types/m7i/
+const BURSTABLE = /^(db\.)?t\d|-flex$/;
 
 export function loadCatalog(path: string = DEFAULT_PATH): Catalog {
   let raw: unknown;
@@ -77,14 +81,16 @@ function specMap(source: Record<string, z.infer<typeof spec>>, valid: RegExp): M
   for (const [type, s] of Object.entries(source)) {
     if (!valid.test(type)) continue;
     const family = type.slice(0, type.lastIndexOf('.'));
+    const network = parseNetwork(s.network);
     out.set(type, {
       type,
       family,
       vcpu: s.vcpu,
       memoryGiB: s.memoryGiB,
-      networkGbps: parseNetwork(s.network),
+      networkGbps: network,
+      networkBaselineGbps: network && !network.burst ? network.value : networkBaseline(type),
       localStorage: s.localStorage,
-      burstable: /^(db\.)?t\d/.test(family),
+      burstable: BURSTABLE.test(family),
     });
   }
   return out;

@@ -43,7 +43,8 @@ export function smallerInstance(
   const lookup = (name: string) => (kind === 'ec2' ? catalog.ec2(name) : catalog.rds(name));
   const current = lookup(type);
   if (!current) throw new Refused('unknown-type', `${type} is not in the catalog`);
-  if (current.burstable) throw new Refused('burstable', `${type} is burstable, so its CPU use depends on credits`);
+  if (current.burstable)
+    throw new Refused('burstable', `${type} is burstable: AWS does not guarantee its full CPU all the time`);
   if (current.localStorage) throw new Refused('local-storage', `${type} has local disks, which a resize would change`);
   const next = catalog.nextSmaller(kind, type);
   if (next === null) {
@@ -55,6 +56,15 @@ export function smallerInstance(
   const target = lookup(next);
   if (!target) throw new Refused('unknown-type', `${next} is not in the catalog`);
   return { type, current, target: { ...target, type: next } };
+}
+
+/** We know the prices of the region itself. Outposts, Local Zones and Wavelength Zones have their own. */
+export function requireRegionalPrice(resource: ManagedResource): void {
+  if (text(resource, 'outpost_arn')) throw new Refused('no-saving', 'No price for Outposts');
+  const zone = text(resource, 'availability_zone');
+  if (zone !== null && !(zone.startsWith(resource.region) && /^[a-z]$/.test(zone.slice(resource.region.length)))) {
+    throw new Refused('no-saving', `No price for the zone ${zone}`);
+  }
 }
 
 export function monthlySaving(before: number | null, after: number | null, units = 1): number {
@@ -70,11 +80,17 @@ export interface Load {
   sustained: number;
   /** Highest level held for SUSTAINED_POINTS in a row. */
   held: number;
+  /** Highest average over an hour. */
+  busiestHour: number;
 }
 
-export function load({ series, range }: CostRuleInput, metric: MetricName): Load {
+export function load({ series, range, gapsAllowed }: CostRuleInput, metric: MetricName): Load {
   if (range.to - range.from < MIN_HISTORY_DAYS * DAY_MS) {
-    throw new Refused('insufficient-data', `Needs at least ${MIN_HISTORY_DAYS} days of history`);
+    const days = Math.floor((range.to - range.from) / DAY_MS);
+    throw new Refused(
+      'insufficient-data',
+      `Needs ${MIN_HISTORY_DAYS} days of history on its current size, and only the last ${days} are certain to be`,
+    );
   }
   const found = series.find((s) => s.metric === metric);
   if (!found) throw new Refused('insufficient-data', `No ${metric} data`);
@@ -83,22 +99,29 @@ export function load({ series, range }: CostRuleInput, metric: MetricName): Load
     .map((p) => p.v);
   const expected = (range.to - range.from) / (found.periodSeconds * 1000);
   const coverage = values.length / expected;
-  if (values.length === 0 || !(coverage >= MIN_COVERAGE)) {
+  if (values.length === 0 || !(gapsAllowed || coverage >= MIN_COVERAGE)) {
     throw new Refused(
       'insufficient-data',
       `${metric} covers ${Math.floor(coverage * 100)}% of the period, needs ${MIN_COVERAGE * 100}%`,
     );
   }
   const sorted = values.toSorted((a, b) => a - b);
+  const perHour = Math.max(1, Math.round(3600 / found.periodSeconds));
   let held = sorted[0]!;
+  let busiestHour = sorted[0]!;
   for (let i = 0; i + SUSTAINED_POINTS <= values.length; i++) {
     held = Math.max(held, Math.min(...values.slice(i, i + SUSTAINED_POINTS)));
+  }
+  for (let i = 0; i + perHour <= values.length; i++) {
+    const sum = values.slice(i, i + perHour).reduce((total, value) => total + value, 0);
+    busiestHour = Math.max(busiestHour, sum / perHour);
   }
   return {
     min: sorted[0]!,
     max: sorted.at(-1)!,
     sustained: sorted[Math.ceil(sorted.length * SUSTAINED_PERCENTILE) - 1]!,
     held,
+    busiestHour,
   };
 }
 
@@ -135,6 +158,11 @@ export function projectPercent(
 
 export function guard(metric: MetricName, breachWhen: Guard['breachWhen'], threshold: number, required = true): Guard {
   return { metric, breachWhen, threshold, sustainedPoints: SUSTAINED_POINTS, required };
+}
+
+/** Never trips. It is for a metric that cannot show harm, but whose absence means that nobody knows how the resource is. */
+export function arrivalGuard(metric: MetricName): Guard {
+  return guard(metric, 'below', 0);
 }
 
 /** Always above the projected peak, so the workload we already saw cannot trip it. */

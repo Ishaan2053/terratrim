@@ -30,12 +30,14 @@ const PEAK_HOUR_UTC = 15;
 const NIGHT_LEVEL = 0.35;
 const WEEKEND_LEVEL = 0.7;
 const NOISE = 0.06;
+/** The busiest minute of a volume, compared with the average around it. */
+const MINUTE_BURST = 1.3;
 /** A stopped instance reports nothing while it changes size. */
 const RESIZE_MS = 5 * MINUTE_MS;
 
 /**
  * A pretend AWS account. The simulation changes it through these methods; the workflow only ever gets `cloud`, which has
- * the three read methods of the port and nothing else.
+ * the read methods of the port and nothing else.
  */
 export class SimAccount {
   readonly #machines = new Map<string, Machine>();
@@ -54,6 +56,10 @@ export class SimAccount {
       liveAttributes: async (resource) => {
         const machine = this.#machines.get(resource.id);
         return machine ? { ...machine.sizes.at(-1)!.live } : null;
+      },
+      sizeHistory: async (resource, range) => {
+        const changedAt = this.#machines.get(resource.id)?.sizes.at(-1)?.from ?? Number.NEGATIVE_INFINITY;
+        return { changedAt: Number.isFinite(changedAt) ? changedAt : null, knownFrom: range.from };
       },
       metrics: async (resource, names, range, periodSeconds) => {
         const machine = this.#machines.get(resource.id);
@@ -140,6 +146,8 @@ export class SimAccount {
     if (workload.kind === 'ebs') {
       if (metric === 'volume_iops') return workload.iops * demand;
       if (metric === 'volume_throughput_mibps') return workload.throughputMibps * demand;
+      if (metric === 'volume_peak_iops') return workload.iops * demand * MINUTE_BURST;
+      if (metric === 'volume_peak_throughput_mibps') return workload.throughputMibps * demand * MINUTE_BURST;
       return null;
     }
     const spec = this.#spec(workload.kind, size.live);

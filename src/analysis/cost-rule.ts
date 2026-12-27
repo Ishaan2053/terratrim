@@ -13,6 +13,8 @@ export interface CostRuleInput {
   resource: ManagedResource;
   series: Series[];
   range: TimeRange;
+  /** Set when the data can only speak against a change: then it does not matter how much of it there is. */
+  gapsAllowed?: true;
 }
 
 export type Proposal = Omit<Recommendation, 'resource'>;

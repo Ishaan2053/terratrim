@@ -8,6 +8,7 @@ import type { ChangeIdPage, ChangePatch, ChangePosition, ChangeStore, Replan } f
 import {
   type Change,
   type ChangeEvent,
+  type Deployment,
   type PlannedEdit,
   REFUSAL_CODES,
   RESOURCE_KINDS,
@@ -54,6 +55,45 @@ const MIGRATIONS = [
      expires_at INTEGER NOT NULL
    ) STRICT;`,
   'ALTER TABLE changes ADD COLUMN abandoned_branches INTEGER NOT NULL DEFAULT 0;',
+  // Changes that are already deployed keep the time their watch started. An unreadable row must not stop the upgrade.
+  `CREATE TABLE deployments (
+     change_id TEXT NOT NULL REFERENCES changes (id) ON DELETE CASCADE,
+     address TEXT NOT NULL,
+     resource_id TEXT,
+     deployed_at INTEGER,
+     running_since INTEGER,
+     missing_since INTEGER,
+     PRIMARY KEY (change_id, address)
+   ) STRICT;
+   INSERT OR IGNORE INTO deployments (change_id, address, resource_id, deployed_at, running_since)
+     SELECT changes.id, item.value ->> '$.resource.address', item.value ->> '$.resource.id', deployed_at, deployed_at
+     FROM changes, json_each(CASE WHEN json_valid(recommendations) THEN recommendations ELSE '[]' END) AS item
+     WHERE state IN ('watching', 'regressed') AND deployed_at IS NOT NULL;`,
+  // One row per resource and not per address, which workspaces share. A row they shared belongs to the one seen last, and
+  // the others start a new watch. The key has to equal `keyOf` in terraform/addresses.ts.
+  `ALTER TABLE deployments RENAME TO old_deployments;
+   CREATE TABLE deployments (
+     change_id TEXT NOT NULL REFERENCES changes (id) ON DELETE CASCADE,
+     resource_key TEXT NOT NULL,
+     resource_id TEXT,
+     deployed_at INTEGER,
+     running_since INTEGER,
+     missing_since INTEGER,
+     rolled_back INTEGER NOT NULL DEFAULT 0,
+     PRIMARY KEY (change_id, resource_key)
+   ) STRICT;
+   WITH resources AS (
+     SELECT changes.id AS change_id, item.value ->> '$.resource.address' AS address,
+       item.value ->> '$.resource.region' AS region, item.value ->> '$.resource.id' AS id
+     FROM changes, json_each(CASE WHEN json_valid(recommendations) THEN recommendations ELSE '[]' END) AS item
+   ), counted AS (
+     SELECT *, count(*) OVER (PARTITION BY change_id, address) AS sharing FROM resources
+   )
+   INSERT OR IGNORE INTO deployments (change_id, resource_key, resource_id, deployed_at, running_since, missing_since)
+     SELECT change_id, json_array(address, region, id), resource_id, deployed_at, running_since, missing_since
+     FROM old_deployments JOIN counted USING (change_id, address)
+     WHERE sharing = 1 OR resource_id = id;
+   DROP TABLE old_deployments;`,
 ];
 
 const stateSchema = z.enum(STATES);
@@ -96,6 +136,8 @@ const recommendationsSchema: z.ZodType<Recommendation[]> = z
             'status_check_failed',
             'volume_iops',
             'volume_throughput_mibps',
+            'volume_peak_iops',
+            'volume_peak_throughput_mibps',
           ]),
           breachWhen: z.enum(['above', 'below']),
           threshold: z.number(),
@@ -141,6 +183,15 @@ const eventSchema = z.object({
   from_state: stateSchema.nullable(),
   to_state: stateSchema,
   reason: z.string(),
+});
+
+const deploymentSchema = z.object({
+  resource_key: z.string(),
+  resource_id: z.string().nullable(),
+  deployed_at: z.number().nullable(),
+  running_since: z.number().nullable(),
+  missing_since: z.number().nullable(),
+  rolled_back: z.number(),
 });
 
 const refusalSchema: z.ZodType<Refusal> = z.object({
@@ -362,6 +413,52 @@ export class SqliteChangeStore implements ChangeStore, OnApplicationShutdown {
     return this.#transaction(() =>
       this.#run(`DELETE FROM changes WHERE id = ? AND state = 'proposed' AND attempted_in IS NULL`, id),
     );
+  }
+
+  withdrawAttempted(id: string, abandoned: number): boolean {
+    return this.#transaction(() =>
+      this.#run(`DELETE FROM changes WHERE id = ? AND state = 'proposed' AND abandoned_branches = ?`, id, abandoned),
+    );
+  }
+
+  deployments(id: string): Deployment[] {
+    return this.#db
+      .prepare('SELECT * FROM deployments WHERE change_id = ? ORDER BY rowid')
+      .all(id)
+      .map((raw) => {
+        const row = deploymentSchema.parse(raw);
+        return {
+          key: row.resource_key,
+          resourceId: row.resource_id,
+          deployedAt: row.deployed_at,
+          runningSince: row.running_since,
+          missingSince: row.missing_since,
+          rolledBack: row.rolled_back === 1,
+        };
+      });
+  }
+
+  saveDeployments(id: string, state: ChangeState, deployments: readonly Deployment[]): void {
+    this.#transaction(() => {
+      for (const { key, resourceId, deployedAt, runningSince, missingSince, rolledBack } of deployments) {
+        this.#run(
+          `INSERT INTO deployments
+             (change_id, resource_key, resource_id, deployed_at, running_since, missing_since, rolled_back)
+           SELECT id, ?, ?, ?, ?, ?, ? FROM changes WHERE id = ? AND state = ?
+           ON CONFLICT (change_id, resource_key) DO UPDATE SET resource_id = excluded.resource_id,
+             deployed_at = excluded.deployed_at, running_since = excluded.running_since,
+             missing_since = excluded.missing_since, rolled_back = excluded.rolled_back`,
+          key,
+          resourceId,
+          deployedAt,
+          runningSince,
+          missingSince,
+          Number(rolledBack),
+          id,
+          state,
+        );
+      }
+    });
   }
 
   events(id: string): ChangeEvent[] {

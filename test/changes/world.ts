@@ -37,6 +37,8 @@ export class World {
   prs: (PullRequest & { request: OpenPullRequest })[] = [];
   /** CPU of a machine once it runs at the small size. */
   smallCpu = 40;
+  /** Machines whose CPU is too high at the small size, whatever `smallCpu` says. */
+  hot = new Set<string>();
   metricsFail = new Set<string>();
   /** What each branch holds. A branch outlives a process that died before it opened the pull request. */
   branches = new Map<string, FileSet>();
@@ -45,11 +47,17 @@ export class World {
   /** Applied to every forge call, so concurrent workflows really interleave. */
   pause: () => Promise<void> = async () => {};
 
-  constructor(machines: Record<string, number> = { web: 70 }) {
+  /** With `shared`, one local sizes every machine, so they can only change together. */
+  constructor(
+    machines: Record<string, number> = { web: 70 },
+    private readonly shared = false,
+  ) {
     for (const [name, saving] of Object.entries(machines)) {
       this.machines.set(name, { id: `i-${name}`, type: BIG, saving });
     }
-    this.commit({ 'main.tf': Object.keys(machines).map(block).join('\n') });
+    const size = shared ? 'local.size' : `"${BIG}"`;
+    const blocks = Object.keys(machines).map((name) => block(name, size));
+    this.commit({ 'main.tf': [...(shared ? [`locals {\n  size = "${BIG}"\n}\n`] : []), ...blocks].join('\n') });
   }
 
   get head(): { id: string; files: FileSet } {
@@ -78,10 +86,16 @@ export class World {
     this.prs[number - 1]!.state = 'closed';
   }
 
-  /** `terraform apply`: live values follow the source. */
-  apply(): void {
-    for (const [name, machine] of this.machines)
+  reopen(number: number): void {
+    this.prs[number - 1]!.state = 'open';
+  }
+
+  /** `terraform apply`: live values follow the source. With names, an apply that got no further than these. */
+  apply(...names: string[]): void {
+    for (const [name, machine] of this.machines) {
+      if (names.length > 0 && !names.includes(name)) continue;
       machine.type = sourceType(this.head.files, name)?.value ?? machine.type;
+    }
   }
 
   readonly clock: Clock = { now: () => this.now };
@@ -117,10 +131,16 @@ export class World {
       await this.pause();
       return view(this.prs[number - 1]!);
     },
+    findPullRequest: async (branch) => {
+      await this.pause();
+      const found = this.prs.find((pr) => pr.request.branch === branch);
+      return found ? view(found) : null;
+    },
   };
 
   readonly cloud: Cloud = {
     tags: async () => ({}),
+    sizeHistory: async (_, { from }) => ({ changedAt: null, knownFrom: from }),
     liveAttributes: async (resource) => {
       const machine = [...this.machines.values()].find(({ id }) => id === resource.id);
       return machine ? { instance_type: machine.type } : null;
@@ -129,7 +149,7 @@ export class World {
       if (this.metricsFail.has(resource.name)) throw new Error('Throttled');
       const small = this.machines.get(resource.name)?.type === SMALL;
       const values: Partial<Record<MetricName, number>> = {
-        cpu_percent: small ? this.smallCpu : 20,
+        cpu_percent: small ? (this.hot.has(resource.name) ? 99 : this.smallCpu) : 20,
         memory_used_percent: small ? 50 : 25,
         network_bytes_per_second: 1000,
         status_check_failed: 0,
@@ -216,7 +236,9 @@ export class World {
     },
   };
 
-  readonly planner: Pick<SourcePlanner, 'plan'> = {
+  readonly planner: Pick<SourcePlanner, 'check' | 'plan' | 'consumers'> = {
+    check: () => {},
+    consumers: (_head, _base, plan) => ({ addresses: plan.affected, problems: [] }),
     plan: ({ files, recommendations }) => {
       const refusals: Refusal[] = [];
       const plans = recommendations.flatMap((item) => {
@@ -230,7 +252,10 @@ export class World {
         const trail = [{ file: 'main.tf', line: 1, description: address }];
         return [{ recommendations: [item], plan: { edits, trail, affected: [address] } }];
       });
-      return { plans, refusals };
+      const [first] = plans;
+      if (!this.shared || !first) return { plans, refusals };
+      const affected = recommendations.map(({ resource }) => resource.address);
+      return { plans: [{ recommendations: [...recommendations], plan: { ...first.plan, affected } }], refusals };
     },
   };
 
@@ -291,13 +316,14 @@ function view({ number, url, state, mergeCommit }: PullRequest): PullRequest {
   return { number, url, state, mergeCommit };
 }
 
-function block(name: string): string {
-  return `resource "aws_instance" "${name}" {\n  ami           = "ami-1"\n  instance_type = "${BIG}"\n}\n`;
+function block(name: string, size: string): string {
+  return `resource "aws_instance" "${name}" {\n  ami           = "ami-1"\n  instance_type = ${size}\n}\n`;
 }
 
 function sourceType(files: FileSet, name: string): { value: string; start: number; end: number } | null {
   const text = files.get('main.tf') ?? '';
-  const match = new RegExp(`"${name}" \\{[^}]*?instance_type = "([^"]*)"`).exec(text);
+  const own = new RegExp(`"${name}" \\{[^}]*?instance_type = "([^"]*)"`).exec(text);
+  const match = own ?? (text.includes(`"${name}"`) ? / {2}size = "([^"]*)"/.exec(text) : null);
   if (!match) return null;
   const end = match.index + match[0].length - 1;
   return { value: match[1]!, start: end - match[1]!.length, end };

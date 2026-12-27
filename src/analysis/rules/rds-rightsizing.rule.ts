@@ -14,6 +14,7 @@ import {
   monthlySaving,
   percentGuard,
   projectCpu,
+  requireRegionalPrice,
   round,
   SATURATED_SHARE,
   smallerInstance,
@@ -60,6 +61,7 @@ export class RdsRightsizingRule implements CostRule {
       throw new Refused('unsupported-engine', `Engine ${engine} is not supported, only mysql, postgres and mariadb`);
     }
     const { type, current, target } = smallerInstance(this.catalog, 'rds', text(resource, 'instance_class'));
+    requireRegionalPrice(resource);
     const multiAz = resource.attributes['multi_az'] === true;
     const saving = monthlySaving(
       this.catalog.rdsHourly(resource.region, type, engine, multiAz),

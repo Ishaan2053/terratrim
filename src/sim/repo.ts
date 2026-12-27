@@ -27,6 +27,10 @@ export class SimRepo {
       readFiles: async (commit) => new Map(this.#get(commit).files),
       ensurePullRequest: async (request) => this.#ensure(request),
       getPullRequest: async (number) => view(this.pull(number)),
+      findPullRequest: async (branch) => {
+        const found = this.#pulls.find((pull) => pull.request.branch === branch);
+        return found ? view(found) : null;
+      },
     });
   }
 

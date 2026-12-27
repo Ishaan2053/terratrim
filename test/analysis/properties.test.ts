@@ -60,12 +60,26 @@ const rdsCase: fc.Arbitrary<Case> = fc.record({
     load('write_latency_seconds', 0.1),
   ),
 });
+const inBusiestMinute = ({ metric, base, spikes }: Case['loads'][number], burst: number) => ({
+  metric: metric === 'volume_iops' ? ('volume_peak_iops' as const) : ('volume_peak_throughput_mibps' as const),
+  base: base * burst,
+  spikes: spikes.map((v) => v * burst),
+});
 const ebsCase: fc.Arbitrary<Case> = fc.record({
   // Small volumes are where paying for extra throughput can cancel the saving.
   resource: fc
     .oneof(fc.integer({ min: 1, max: 250 }), fc.integer({ min: 1, max: 16_384 }))
     .map((size) => resource('ebs', { type: 'gp2', size })),
-  loads: fc.tuple(load('volume_iops', 17_000), load('volume_throughput_mibps', 260)),
+  loads: fc.oneof(
+    fc.tuple(load('volume_iops', 17_000), load('volume_throughput_mibps', 260)),
+    fc
+      .tuple(
+        load('volume_iops', 17_000),
+        load('volume_throughput_mibps', 260),
+        fc.double({ min: 1, max: 3, noNaN: true }),
+      )
+      .map(([iops, mibps, burst]) => [iops, mibps, inBusiestMinute(iops, burst), inBusiestMinute(mibps, burst)]),
+  ),
 });
 const anyCase = fc.oneof(ec2Case, rdsCase, ebsCase);
 

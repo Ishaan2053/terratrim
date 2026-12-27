@@ -21,6 +21,7 @@ const TYPES: Record<ManagedResource['type'], { kind: ResourceKind; attributes: s
       'cpu_core_count',
       'cpu_threads_per_core',
       'placement_group',
+      'outpost_arn',
     ],
   },
   aws_db_instance: {

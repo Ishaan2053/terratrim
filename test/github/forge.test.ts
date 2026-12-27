@@ -87,9 +87,47 @@ describe('readFiles', () => {
     expect((await read())['a.tf']).toBe(text);
   });
 
-  it('rejects invalid UTF-8 by name', async () => {
-    hub.push('main', { 'bad.tf': Buffer.from([0x61, 0xff]) });
-    await expect(read()).rejects.toThrow('bad.tf is not valid UTF-8');
+  it('carries on without files it cannot read, and says which', async () => {
+    hub.push('main', { 'a.tf': '1', 'bad.tf': Buffer.from([0x61, 0xff]), 'big.tf.json': '12345' });
+    const f = forge({ maxFileBytes: 4, maxTotalBytes: 4 });
+    const files = await f.readFiles(await f.headCommit());
+    expect([...files]).toEqual([['a.tf', '1']]);
+    expect(Object.fromEntries(files.unread!)).toEqual({
+      'bad.tf': { reason: 'not valid UTF-8', text: 'a\uFFFD' },
+      'big.tf.json': { reason: 'larger than 4 bytes' },
+    });
+    expect(hub.count('GET', /git\/blobs/)).toBe(2);
+  });
+
+  it('reports symbolic links with the place they lead to', async () => {
+    const link = (content: string) => ({ mode: '120000' as const, content });
+    hub.push('main', {
+      'prod/main.tf': 'a',
+      'prod/c.auto.tfvars': link('../shared/c.tfvars'),
+      'shared/c.tfvars': 'b',
+      staging: link('./prod/'),
+      top: link('.'),
+      'live/up.tf': link('../../elsewhere/x.tf'),
+      abs: link('/etc'),
+      'prod/.terraform/modules': link('../../shared'),
+    });
+    const f = forge();
+    const files = await f.readFiles(await f.headCommit());
+    expect([...files.keys()]).toEqual(['prod/main.tf', 'shared/c.tfvars']);
+    expect(Object.fromEntries(files.unread!)).toEqual({
+      'prod/c.auto.tfvars': { reason: 'a symbolic link', target: 'shared/c.tfvars' },
+      staging: { reason: 'a symbolic link', target: 'prod' },
+      top: { reason: 'a symbolic link', target: '.' },
+      'live/up.tf': { reason: 'a symbolic link', target: null },
+      abs: { reason: 'a symbolic link', target: null },
+    });
+  });
+
+  it('says which repository the files are from', async () => {
+    hub.push('main', { 'a.tf': '' });
+    const f = forge();
+    const { repository } = await f.readFiles(await f.headCommit());
+    expect(repository).toEqual({ name: 'acme/infra', baseBranch: 'main' });
   });
 
   it('rejects content that does not match its hash', async () => {
@@ -128,7 +166,6 @@ describe('readFiles', () => {
   it('enforces its limits before downloading anything', async () => {
     hub.push('main', { 'a.tf': '12345', 'b.tf': '12345' });
     await expect(read({ maxFiles: 1 })).rejects.toThrow(/2 Terraform files; the limit is 1/);
-    await expect(read({ maxFileBytes: 4 })).rejects.toThrow(/a\.tf is 5 bytes; the limit is 4/);
     await expect(read({ maxTotalBytes: 9 })).rejects.toThrow(/total 10 bytes; the limit is 9/);
     expect(hub.count('GET', /git\/blobs/)).toBe(0);
   });
@@ -376,6 +413,23 @@ describe('ensurePullRequest', () => {
   it('explains a renamed repository rather than reading the redirected GET as success', async () => {
     hub.onBefore('POST', /pulls$/, () => ({ status: 301, headers: { location: `${hub.url}/repos/acme/infra/pulls` } }));
     await expect(forge().ensurePullRequest(request)).rejects.toThrow(/renamed or moved/);
+  });
+});
+
+describe('findPullRequest', () => {
+  const BRANCH = 'terratrim/abc';
+
+  it('finds one in any state, also when the list is late', async () => {
+    hub.addPull({ head: BRANCH }).state = 'closed';
+    hub.onBefore('GET', /pulls$/, () => ({ status: 200, body: [] }), 2);
+    expect(await forge().findPullRequest(BRANCH)).toMatchObject({ number: 1, state: 'closed' });
+    expect(sleeps).toEqual([1000, 2000]);
+  });
+
+  it('says that there is none only after looking several times, and changes nothing', async () => {
+    expect(await forge().findPullRequest(BRANCH)).toBeNull();
+    expect(sleeps).toEqual([1000, 2000, 4000]);
+    expect(hub.count('POST', /./)).toBe(0);
   });
 });
 

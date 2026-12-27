@@ -2,17 +2,8 @@ import { Inject, Injectable } from '@nestjs/common';
 import { CATALOG, type Catalog } from '../../core/ports.js';
 import type { MetricName } from '../../core/types.js';
 import { type CostRule, CostRuleFor, type CostRuleInput, type Proposal, Refused } from '../cost-rule.js';
-import { INSTANCE_CAVEATS, instanceSaving, networkHeadroom } from './ec2.js';
-import {
-  guard,
-  LIST_PRICE_CAVEAT,
-  load,
-  percentGuard,
-  projectCpu,
-  projectPercent,
-  smallerInstance,
-  text,
-} from './sizing.js';
+import { INSTANCE_CAVEATS, instanceSaving, networkHeadroom, statusGuard } from './ec2.js';
+import { LIST_PRICE_CAVEAT, load, percentGuard, projectCpu, projectPercent, smallerInstance, text } from './sizing.js';
 
 /** Leaves room for page cache and allocation spikes. Running out of memory kills processes; it does not just slow them. */
 const MAX_SUSTAINED_MEMORY = 80;
@@ -40,7 +31,7 @@ export class Ec2RightsizingRule implements CostRule {
     if (!input.series.some((s) => s.metric === 'memory_used_percent' && s.points.length > 0)) {
       throw new Refused(
         'missing-memory-metric',
-        'No memory metric. Install the CloudWatch agent: CPU alone cannot justify a smaller instance',
+        'No memory metric. Install the CloudWatch agent: CPU alone cannot justify a smaller instance. Windows is not supported',
       );
     }
     const memory = projectPercent(
@@ -50,7 +41,8 @@ export class Ec2RightsizingRule implements CostRule {
       MAX_SUSTAINED_MEMORY,
       MAX_PEAK_MEMORY,
     );
-    const network = networkHeadroom(input, target);
+    const network = networkHeadroom(input, current, target);
+    const status = statusGuard(input);
 
     return {
       changes: [{ attribute: 'instance_type', from: type, to: target.type }],
@@ -67,7 +59,7 @@ export class Ec2RightsizingRule implements CostRule {
       guards: [
         percentGuard('cpu_percent', cpu.peak),
         percentGuard('memory_used_percent', memory.peak),
-        guard('status_check_failed', 'above', 0),
+        status,
         ...network.guards,
       ],
     };

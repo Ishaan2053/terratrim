@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
+import { posix } from 'node:path';
 import type { Octokit } from '@octokit/rest';
 import { BranchUnusableError, type Forge, type OpenPullRequest, type PullRequest } from '../core/ports.js';
-import type { FileSet } from '../core/types.js';
-import { isTerraformPath } from '../terraform/files.js';
+import type { FileSet, UnreadFile } from '../core/types.js';
+import { decodeText, fileSet, isTerraformPath, symbolicLink, tooLarge } from '../terraform/files.js';
 
 export interface GitHubForgeConfig {
   owner: string;
@@ -71,8 +72,8 @@ export class GitHubForge implements Forge {
   private readonly repo: { owner: string; repo: string; headers: Record<string, string> };
   private readonly slug: string;
   private readonly options: Required<GitHubForgeOptions>;
-  /** Text of the blobs in the last read. A blob never changes, so a rescan only fetches what is new. */
-  private blobs = new Map<string, string>();
+  /** Content of the blobs in the last read. A blob never changes, so a rescan only fetches what is new. */
+  private blobs = new Map<string, string | UnreadFile>();
 
   constructor(
     private readonly octokit: Octokit,
@@ -104,31 +105,44 @@ export class GitHubForge implements Forge {
   async readFiles(commit: string): Promise<FileSet> {
     const { maxFiles, maxFileBytes, maxTotalBytes, concurrency } = this.options;
     const { tree } = await this.commit(commit);
-    const entries = (await this.listTree(tree)).filter(isTerraformFile).sort((a, b) => (a.path < b.path ? -1 : 1));
-
-    if (entries.length > maxFiles) {
-      throw new ForgeError(`${this.slug} has ${entries.length} Terraform files; the limit is ${maxFiles}`);
+    const all = (await this.listTree(tree)).sort((a, b) => (a.path < b.path ? -1 : 1));
+    const files = all.filter(isTerraformFile);
+    const links = all.filter(isLink);
+    if (files.length > maxFiles) {
+      throw new ForgeError(`${this.slug} has ${files.length} Terraform files; the limit is ${maxFiles}`);
     }
-    let total = 0;
-    for (const { path, size = 0 } of entries) {
-      if (size > maxFileBytes) throw new ForgeError(`${path} is ${size} bytes; the limit is ${maxFileBytes}`);
-      total += size;
+    if (links.length > maxFiles) {
+      throw new ForgeError(`${this.slug} has ${links.length} symbolic links; the limit is ${maxFiles}`);
     }
+    const readable = files.filter(({ size = 0 }) => size <= maxFileBytes);
+    const total = readable.reduce((sum, { size = 0 }) => sum + size, 0);
     if (total > maxTotalBytes) {
       throw new ForgeError(`Terraform files in ${this.slug} total ${total} bytes; the limit is ${maxTotalBytes}`);
     }
 
-    const unique = new Map(entries.map((e) => [e.sha, e.path]));
-    const texts = new Map<string, string>();
+    const unique = new Map([...readable, ...links].map((e) => [e.sha, e.path]));
+    const blobs = new Map<string, string | UnreadFile>();
     await eachLimit([...unique], concurrency, async ([sha, path]) => {
-      texts.set(sha, this.blobs.get(sha) ?? (await this.readBlob(sha, path)));
+      blobs.set(sha, this.blobs.get(sha) ?? (await this.readBlob(sha, path)));
     });
-    this.blobs = texts;
-    return new Map(entries.map((e) => [e.path, texts.get(e.sha)!]));
+    this.blobs = blobs;
+
+    const texts = new Map<string, string>();
+    const unread = new Map<string, UnreadFile>();
+    for (const { path, sha } of files) {
+      const content = blobs.get(sha) ?? tooLarge(maxFileBytes);
+      if (typeof content === 'string') texts.set(path, content);
+      else unread.set(path, content);
+    }
+    for (const { path, sha } of links) {
+      const target = blobs.get(sha);
+      unread.set(path, symbolicLink(typeof target === 'string' ? resolveLink(path, target) : null));
+    }
+    return fileSet(texts, { unread, repository: { name: this.slug, baseBranch: this.config.baseBranch } });
   }
 
   async ensurePullRequest(request: OpenPullRequest): Promise<PullRequest> {
-    const existing = await this.findPullRequest(request.branch);
+    const existing = await this.lookUpPullRequest(request.branch);
     if (existing) return existing;
 
     try {
@@ -139,7 +153,7 @@ export class GitHubForge implements Forge {
     } catch (error) {
       if (!(error instanceof BranchUnusableError)) throw error;
       // The caller will give up this branch for good, so be sure that the list was not just lagging.
-      const late = await this.awaitPullRequest(request.branch);
+      const late = await this.findPullRequest(request.branch);
       if (late) return late;
       throw error;
     }
@@ -159,9 +173,19 @@ export class GitHubForge implements Forge {
     };
   }
 
+  /** Looks several times, because the list can lag behind the write that made the pull request. */
+  async findPullRequest(branch: string): Promise<PullRequest | null> {
+    for (let i = 0; i < LOOKUPS; i++) {
+      if (i > 0) await this.options.sleep(1_000 * 2 ** (i - 1));
+      const existing = await this.lookUpPullRequest(branch);
+      if (existing) return existing;
+    }
+    return null;
+  }
+
   // ------------------------------------------------------------ pull requests
 
-  private async findPullRequest(branch: string): Promise<PullRequest | null> {
+  private async lookUpPullRequest(branch: string): Promise<PullRequest | null> {
     const found: { number: number; rank: number }[] = [];
     const perPage = 100;
     for (let page = 1; ; page++) {
@@ -205,20 +229,10 @@ export class GitHubForge implements Forge {
         throw new BranchUnusableError(`Branch ${request.branch} holds nothing that is not in the base branch already`);
       }
       if (!ambiguous && !duplicate) throw error;
-      const existing = await this.awaitPullRequest(request.branch);
+      const existing = await this.findPullRequest(request.branch);
       if (existing) return existing;
       throw error;
     }
-  }
-
-  /** Looks several times, because the list can lag behind the write that made the pull request. */
-  private async awaitPullRequest(branch: string): Promise<PullRequest | null> {
-    for (let i = 0; i < LOOKUPS; i++) {
-      if (i > 0) await this.options.sleep(1_000 * 2 ** (i - 1));
-      const existing = await this.findPullRequest(branch);
-      if (existing) return existing;
-    }
-    return null;
   }
 
   // ------------------------------------------------------------ branches
@@ -344,7 +358,7 @@ export class GitHubForge implements Forge {
     return out;
   }
 
-  private async readBlob(sha: string, path: string): Promise<string> {
+  private async readBlob(sha: string, path: string): Promise<string | UnreadFile> {
     const blob = await this.call(`read ${path}`, READ, () =>
       this.octokit.rest.git.getBlob({ ...this.repo, file_sha: sha }),
     );
@@ -352,11 +366,7 @@ export class GitHubForge implements Forge {
     const bytes = Buffer.from(blob.content, 'base64');
     // Node's base64 decoder skips bad input, so only the hash proves that we have the whole file.
     if (blobSha(bytes, sha.length) !== sha) throw new ForgeError(`${path} does not match its hash ${sha}`);
-    try {
-      return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
-    } catch {
-      throw new ForgeError(`${path} is not valid UTF-8`);
-    }
+    return decodeText(bytes);
   }
 
   /** Writes `files` over `baseTree` and returns the new tree's hash. */
@@ -496,6 +506,17 @@ function isRegularFile(entry: TreeEntry): boolean {
 
 function isTerraformFile(entry: TreeEntry): boolean {
   return isRegularFile(entry) && isTerraformPath(entry.path);
+}
+
+function isLink({ mode, path }: TreeEntry): boolean {
+  return mode === '120000' && !path.split('/').some((part) => part === '.terraform' || part === 'node_modules');
+}
+
+/** Where a link leads, relative to the repository. Null if that is outside of it. */
+function resolveLink(path: string, target: string): string | null {
+  if (posix.isAbsolute(target)) return null;
+  const resolved = posix.join(posix.dirname(path), target).replace(/(?<=.)\/$/, '');
+  return resolved === '..' || resolved.startsWith('../') ? null : resolved;
 }
 
 function blobSha(bytes: Buffer, length: number): string {

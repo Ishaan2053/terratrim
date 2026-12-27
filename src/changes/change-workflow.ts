@@ -1,10 +1,11 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { ACTIVE_STATES } from '../core/lifecycle.js';
+import { HANDLED_STATES } from '../core/lifecycle.js';
 import { CHANGE_STORE, type ChangeStore } from '../core/ports.js';
 import { messageOf } from '../core/values.js';
 import { DomainEvents } from '../events/domain-events.js';
 import { WorkflowFailure } from '../events/events.js';
 import { RunReadsFactory } from './run-reads.js';
+import type { RunSummary } from './run-summary.js';
 import { StateHandlerRegistry } from './state-handler.registry.js';
 import { LeaseLost, WorkflowLease } from './workflow-lease.js';
 
@@ -19,21 +20,26 @@ export class ChangeWorkflow {
     @Inject(DomainEvents) private readonly events: DomainEvents,
   ) {}
 
-  advance(): Promise<void> {
+  /** Null if another process is at work. */
+  advance(): Promise<RunSummary | null> {
     return this.lease.exclusively(() => this.run());
   }
 
-  private async run(): Promise<void> {
+  private async run(): Promise<RunSummary> {
     const reads = this.reads.create();
-    for (const id of this.store.ids(ACTIVE_STATES)) {
+    const ids = this.store.ids(HANDLED_STATES);
+    let failed = 0;
+    for (const id of ids) {
       this.lease.renew();
       try {
         const change = this.store.get(id);
         if (change) await this.handlers.for(change.state)?.handle(change, reads);
       } catch (error) {
         if (error instanceof LeaseLost) throw error;
+        failed++;
         this.events.publish(new WorkflowFailure(messageOf(error), { changeId: id }));
       }
     }
+    return { checked: ids.length, failed };
   }
 }

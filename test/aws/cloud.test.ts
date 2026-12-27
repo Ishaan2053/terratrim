@@ -5,7 +5,7 @@ import {
   ListMetricsCommand,
 } from '@aws-sdk/client-cloudwatch';
 import { DescribeInstancesCommand, DescribeVolumesCommand, EC2Client } from '@aws-sdk/client-ec2';
-import { DescribeDBInstancesCommand, RDSClient } from '@aws-sdk/client-rds';
+import { DescribeDBInstancesCommand, DescribeEventsCommand, RDSClient } from '@aws-sdk/client-rds';
 import { mockClient } from 'aws-sdk-client-mock';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { AwsCloud } from '../../src/aws/cloud.js';
@@ -120,7 +120,7 @@ describe('metrics', () => {
         ],
         NextToken: 'n',
       })
-      .resolvesOnce({ Metrics: [{ MetricName: 'Memory % Committed Bytes In Use', Dimensions: dims('m5.large') }] });
+      .resolvesOnce({ Metrics: [{ MetricName: 'mem_used_percent', Dimensions: dims('m5.large') }] });
     cw.on(GetMetricDataCommand).resolves({
       MetricDataResults: [
         { Id: 'q0', Timestamps: at(1, 2), Values: [40, 41] },
@@ -133,6 +133,23 @@ describe('metrics', () => {
       dims('m5.xlarge'),
       dims('m5.large'),
     ]);
+  });
+
+  it('does not take the Windows counter, which includes the page file, for a share of RAM', async () => {
+    cw.on(ListMetricsCommand).resolves({ Metrics: [{ MetricName: 'Memory % Committed Bytes In Use' }] });
+    expect(await cloud.metrics(web, ['memory_used_percent'], range, 3600)).toEqual([]);
+  });
+
+  it('reads the busiest minute of a volume, in MiB', async () => {
+    cw.on(GetMetricDataCommand).resolves({});
+    await cloud.metrics(resource('ebs', 'vol-1'), ['volume_peak_iops', 'volume_peak_throughput_mibps'], range, 300);
+    const queries = requests()[0]?.MetricDataQueries ?? [];
+    expect(queries.map((q) => [q.Id, q.ReturnData, q.Expression ?? q.MetricStat?.Metric?.MetricName])).toEqual([
+      ['q0', true, 'VolumeAvgIOPS'],
+      ['q1a', false, 'VolumeAvgThroughput'],
+      ['q1', true, 'q1a/1024'],
+    ]);
+    expect(queries[0]?.MetricStat?.Stat).toBe('Maximum');
   });
 
   it('omits memory without querying data when there is no agent', async () => {
@@ -208,6 +225,114 @@ describe('live state', () => {
     }
     ec2.on(DescribeInstancesCommand).rejects(awsError('UnauthorizedOperation'));
     await expect(cloud.liveAttributes(web)).rejects.toThrow('from aws');
+  });
+});
+
+describe('size history', () => {
+  const DAY = 24 * HOUR;
+  const to = 1000 * DAY;
+  const window = { from: to - 21 * DAY, to };
+  const unchanged = { changedAt: null, knownFrom: window.from };
+
+  const launched = (daysAgo: number) =>
+    ec2.on(DescribeInstancesCommand).resolves({
+      Reservations: [
+        { Instances: [{ InstanceId: 'i-1', InstanceType: 'm5.large', LaunchTime: new Date(to - daysAgo * DAY) }] },
+      ],
+    });
+  /** Memory reported under each type, as [first, last) in days before now. */
+  const agent = (spans: Record<string, [number, number][]>) => {
+    const types = Object.keys(spans);
+    cw.on(ListMetricsCommand).resolves({
+      Metrics: types.map((type) => ({
+        MetricName: 'mem_used_percent',
+        Dimensions: [
+          { Name: 'InstanceId', Value: 'i-1' },
+          { Name: 'InstanceType', Value: type },
+        ],
+      })),
+    });
+    cw.on(GetMetricDataCommand).callsFake(({ MetricDataQueries }: GetMetricDataCommandInput) => ({
+      MetricDataResults: MetricDataQueries!.map(({ Id, MetricStat }) => {
+        const type = MetricStat!.Metric!.Dimensions!.find(({ Name }) => Name === 'InstanceType')!.Value!;
+        const hours = spans[type]!.flatMap(([first, last]) =>
+          Array.from({ length: (first - last) * 24 }, (_, i) => to - first * DAY + i * HOUR),
+        );
+        return { Id, Timestamps: hours.map((t) => new Date(t)), Values: hours.map(() => 50) };
+      }),
+    }));
+  };
+  const history = (kind: ResourceKind = 'ec2') =>
+    cloud.sizeHistory(kind === 'ec2' ? web : resource(kind, 'orders'), window, 3600);
+
+  it('needs nothing but the launch time of an instance that was not stopped', async () => {
+    launched(30);
+    expect(await history()).toEqual(unchanged);
+    expect(cw.calls()).toHaveLength(0);
+  });
+
+  it('finds a resize by the type the agent reported', async () => {
+    launched(2);
+    agent({ 'm5.xlarge': [[21, 7]], 'm5.large': [[7, 0]] });
+    expect(await history()).toEqual({ changedAt: to - 7 * DAY, knownFrom: to - 7 * DAY });
+  });
+
+  it('is not misled by an ordinary restart', async () => {
+    launched(2);
+    agent({ 'm5.large': [[21, 0]] });
+    expect(await history()).toEqual(unchanged);
+  });
+
+  it('trusts nothing from before a restart that the agent cannot explain', async () => {
+    launched(2);
+    agent({});
+    expect(await history()).toEqual({ changedAt: null, knownFrom: to - 2 * DAY });
+  });
+
+  it('does not trust what precedes a gap that is too old for CloudWatch to list the other size', async () => {
+    launched(2);
+    agent({
+      'm5.large': [
+        [21, 19],
+        [16, 0],
+      ],
+    });
+    expect(await history()).toEqual({ changedAt: null, knownFrom: to - 16 * DAY });
+    agent({
+      'm5.large': [
+        [21, 9],
+        [8, 0],
+      ],
+    });
+    expect(await history()).toEqual(unchanged);
+  });
+
+  it('reads class changes of a database from its events, which go back 14 days', async () => {
+    rds.on(DescribeDBInstancesCommand).resolves({ DBInstances: [{ InstanceCreateTime: new Date(to - 90 * DAY) }] });
+    rds
+      .on(DescribeEventsCommand)
+      .resolvesOnce({ Events: [{ Message: 'Updated to use DBParameterGroup x', Date: new Date(to - DAY) }] })
+      .resolvesOnce({ Marker: 'more' })
+      .resolvesOnce({
+        Events: [{ Message: 'Finished applying modification to DB instance class', Date: new Date(to - 3 * DAY) }],
+      });
+    expect(await history('rds')).toEqual({ changedAt: null, knownFrom: to - 14 * DAY });
+    expect(await history('rds')).toEqual({ changedAt: to - 3 * DAY, knownFrom: to - 14 * DAY });
+    expect(rds.commandCalls(DescribeEventsCommand)[0]?.args[0].input).toMatchObject({
+      SourceIdentifier: 'orders',
+      SourceType: 'db-instance',
+      Duration: 20_160,
+    });
+  });
+
+  it('separates a database from an earlier one of the same name', async () => {
+    rds.on(DescribeDBInstancesCommand).resolves({ DBInstances: [{ InstanceCreateTime: new Date(to - 5 * DAY) }] });
+    rds.on(DescribeEventsCommand).resolves({});
+    expect((await history('rds')).changedAt).toBe(to - 5 * DAY);
+  });
+
+  it('does not ask about volumes, whose metrics are absolute', async () => {
+    expect(await history('ebs')).toEqual(unchanged);
   });
 });
 

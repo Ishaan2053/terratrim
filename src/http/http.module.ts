@@ -13,7 +13,7 @@ import { ChangesController } from './changes/changes.controller.js';
 import { EventStream } from './events/event-stream.js';
 import { EventsController } from './events/events.controller.js';
 import { HealthController } from './health/health.controller.js';
-import { DatabaseHealthIndicator, ScanHealthIndicator } from './health/health.indicators.js';
+import { DatabaseHealthIndicator, JobsHealthIndicator, ScanHealthIndicator } from './health/health.indicators.js';
 import { MetricsController } from './metrics/metrics.controller.js';
 import { ProblemFilter } from './problem.filter.js';
 import { RefusalViews } from './refusals/refusal-views.js';
@@ -46,6 +46,7 @@ export interface HttpModuleOptions extends Pick<ModuleMetadata, 'imports'> {
     EventStream,
     DatabaseHealthIndicator,
     ScanHealthIndicator,
+    JobsHealthIndicator,
     { provide: APP_FILTER, useClass: ProblemFilter },
     { provide: APP_GUARD, useClass: HostGuard },
     { provide: APP_INTERCEPTOR, useClass: StandardSchemaSerializerInterceptor },

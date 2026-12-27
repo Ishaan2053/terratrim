@@ -21,7 +21,7 @@ export interface DemoResult {
 }
 
 /** Plays the whole story on a virtual clock. Only people and the deploy pipeline are scripted, never the workflow. */
-export async function runDemo(print: (line: string) => void, paint: Paint): Promise<DemoResult> {
+export async function runDemo(print: (line: string) => void, paint: Paint, command: string): Promise<DemoResult> {
   const world = new SimWorld(await loadShop());
   const app = await NestFactory.createApplicationContext(DemoModule.forRoot(world), {
     logger: false,
@@ -129,7 +129,7 @@ export async function runDemo(print: (line: string) => void, paint: Paint): Prom
       .filter(({ state }) => state === 'verified')
       .reduce((sum, c) => sum + totalSaving(c.recommendations), 0);
     print(`\n  Verified: ${paint('green', `${usd(verified)} a month`)}. One change did not hold up and was undone.`);
-    print(`  ${paint('dim', 'All of this was simulated. To check your own Terraform: terratrim scan --help')}`);
+    print(`  ${paint('dim', 'All of this was simulated. To check your own Terraform: ')}${command} scan --help`);
     return {
       states: Object.fromEntries(finals.map((change) => [name(change), change.state])),
       verifiedMonthlyUsd: verified,

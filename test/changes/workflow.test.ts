@@ -69,7 +69,7 @@ describe('scan', () => {
   it('carries on past a resource that fails, and reports it', async () => {
     const world = new World({ web: 70, broken: 80 });
     world.metricsFail.add('broken');
-    await (await start(world)).scan();
+    expect(await (await start(world)).scan()).toEqual({ checked: 2, failed: 1 });
     expect(only().plan.affected).toEqual(['aws_instance.web']);
     expect(store.refusals()).toEqual([
       { address: 'aws_instance.broken', code: 'evaluation-failed', detail: 'Could not be evaluated: Throttled' },
@@ -137,9 +137,36 @@ describe('scan', () => {
     expect(messages('notice').join()).toContain('Dropped before opening');
   });
 
+  it('applies a raised minimum to findings that wait to be opened', async () => {
+    const world = new World({ a: 7, b: 70 });
+    await (await start(world, { dryRun: true })).scan();
+    expect(states()).toHaveLength(2);
+    await (await start(world, { dryRun: true, minMonthlySavingUsd: 50 })).advance();
+    expect(only().plan.affected).toEqual(['aws_instance.b']);
+    expect(messages('notice')).toEqual([
+      'Dropped before opening a pull request: Saves about $7.00 a month, below the configured minimum of $50',
+    ]);
+    const workflow = await start(world, { minMonthlySavingUsd: 80 });
+    await workflow.advance();
+    expect(store.list()).toEqual([]);
+    expect(world.prs).toEqual([]);
+  });
+
+  it('drops a finding that turns out to save too little when it is measured again', async () => {
+    const world = new World();
+    const workflow = await start(world);
+    await workflow.scan();
+    world.machines.get('web')!.saving = 4;
+    world.now += 48 * HOUR;
+    await workflow.advance();
+    expect(store.list()).toEqual([]);
+    expect(world.prs).toEqual([]);
+    expect(messages('notice').join()).toContain('Saves about $4.00 a month, below the configured minimum of $5');
+  });
+
   it('leaves everything alone while another process holds the lease', async () => {
     store.acquireLease('other', config.lookbackDays, Number.MAX_SAFE_INTEGER / 2);
-    await (await start(new World())).scan();
+    expect(await (await start(new World())).scan()).toBeNull();
     expect(store.list()).toEqual([]);
     expect(messages('notice')).toHaveLength(1);
   });
@@ -151,7 +178,7 @@ describe('scan', () => {
       store.acquireLease('other', world.now, HOUR);
       return {};
     };
-    await (await start(world)).scan();
+    expect(await (await start(world)).scan()).toBeNull();
     expect(store.list()).toEqual([]);
     expect(messages('notice')).toEqual(['Stopped early: another process took over']);
   });
@@ -215,7 +242,7 @@ describe('opening', () => {
       if (failures-- > 0) throw new Error('502');
       return ensure(request);
     };
-    await workflow.advance();
+    expect(await workflow.advance()).toEqual({ checked: 2, failed: 1 });
     expect(states()).toEqual(['proposed', 'pr_open']);
     expect(messages('failure')).toEqual(['502']);
     await workflow.advance();
@@ -223,7 +250,7 @@ describe('opening', () => {
     expect(world.prs).toHaveLength(2);
   });
 
-  it('keeps a change whose pull request may exist, and says so once', async () => {
+  it('records the pull request of an earlier attempt although the change is no longer valid', async () => {
     const world = new World();
     const workflow = await start(world);
     await workflow.scan();
@@ -236,13 +263,59 @@ describe('opening', () => {
     world.forge.ensurePullRequest = ensure;
     world.edit('m5.xlarge', 'm5.2xlarge');
     await workflow.advance();
+    expect(only()).toMatchObject({ state: 'pr_open', prNumber: 1 });
+    expect(only().reason).toContain('no longer valid (source has m5.2xlarge)');
+    world.close(1);
+    await workflow.advance();
+    expect(only().state).toBe('closed');
+    expect(world.prs).toHaveLength(1);
+  });
+
+  it('frees the place of a change whose attempt failed and that is no longer valid', async () => {
+    const world = new World({ a: 90, b: 10 });
+    const workflow = await start(world, { maxOpenPrs: 1 });
+    await workflow.scan();
+    const ensure = world.forge.ensurePullRequest;
+    world.forge.ensurePullRequest = async () => {
+      throw new Error('403');
+    };
+    await workflow.advance();
+    world.forge.ensurePullRequest = ensure;
+    world.edit('m5.xlarge', 'm5.2xlarge');
+    await workflow.advance();
+    expect(store.list()).toEqual([]);
+    await workflow.scan();
+    await workflow.advance();
+    expect(only()).toMatchObject({ state: 'pr_open', plan: { affected: ['aws_instance.b'] } });
+  });
+
+  it('keeps the change while the forge cannot say whether there is a pull request', async () => {
+    const world = new World();
+    const workflow = await start(world);
+    await workflow.scan();
+    store.markAttempt(only().id, 'proposed');
+    world.edit('m5.xlarge', 'm5.2xlarge');
+    world.forge.findPullRequest = async () => {
+      throw new Error('502');
+    };
     await workflow.advance();
     expect(only().state).toBe('proposed');
-    expect(messages('notice')).toHaveLength(1);
-    world.edit('m5.2xlarge', 'm5.xlarge');
-    await workflow.advance();
-    expect(only()).toMatchObject({ state: 'pr_open', prNumber: 1 });
-    expect(world.prs).toHaveLength(1);
+    expect(messages('failure')).toEqual(['502']);
+  });
+
+  it('does not drop it if another process took over while the forge was asked', async () => {
+    const world = new World();
+    const workflow = await start(world);
+    await workflow.scan();
+    store.markAttempt(only().id, 'proposed');
+    world.edit('m5.xlarge', 'm5.2xlarge');
+    world.forge.findPullRequest = async () => {
+      world.now += 10 * 60_000;
+      store.acquireLease('other', world.now, HOUR);
+      return null;
+    };
+    expect(await workflow.advance()).toBeNull();
+    expect(only().state).toBe('proposed');
   });
 
   describe('when a crash left a branch without a pull request', () => {
@@ -294,7 +367,7 @@ describe('opening', () => {
       expect(messages('failure')).toEqual([]);
     });
 
-    it('names the branch in use when it has to ask for help', async () => {
+    it('names the branch in use when it drops the change', async () => {
       const world = new World();
       const workflow = await crashed(world);
       const { id } = only();
@@ -303,7 +376,8 @@ describe('opening', () => {
       store.markAttempt(id, 'proposed');
       world.edit('m5.xlarge', 'm5.2xlarge');
       await workflow.advance();
-      expect(only().reason).toContain(`from branch terratrim/${id}-2.`);
+      expect(store.list()).toEqual([]);
+      expect(messages('notice').at(-1)).toContain(`Branch terratrim/${id}-2 can be deleted`);
     });
   });
 
@@ -348,6 +422,10 @@ describe('deployment', () => {
     const workflow = await reach('merged', world);
     world.machines.clear();
     await workflow.advance();
+    // It could be in the middle of a replacement.
+    expect(only().state).toBe('merged');
+    world.now += 6 * HOUR;
+    await workflow.advance();
     expect(only().state).toBe('superseded');
   });
 
@@ -372,7 +450,7 @@ describe('watching', () => {
   it('is superseded when someone resizes it by hand', async () => {
     const world = new World();
     const workflow = await reach('watching', world);
-    world.machines.get('web')!.type = 'm5.xlarge';
+    world.machines.get('web')!.type = 'c5.large';
     await workflow.advance();
     expect(only().state).toBe('superseded');
   });
@@ -455,6 +533,32 @@ describe('reverting', () => {
     await workflow.advance();
     expect(only().state).toBe('revert_open');
     expect(world.prs[1]!.request.body).not.toContain('by hand');
+  });
+
+  it('names resources that started to use the value after the change', async () => {
+    const world = regressing();
+    const workflow = await reach('regressed', world);
+    world.planner.consumers = () => ({
+      addresses: ['aws_instance.web', 'module.api.aws_instance.new'],
+      problems: [],
+    });
+    await workflow.advance();
+    const { body } = world.prs[1]!.request;
+    expect(body).toContain('- `module.api.aws_instance.new`');
+    expect(body).not.toContain('- `aws_instance.web`');
+  });
+
+  it('is not held up when those cannot be traced', async () => {
+    const world = regressing();
+    const workflow = await reach('regressed', world);
+    world.planner.consumers = () => {
+      throw new Error('parse error');
+    };
+    await workflow.advance();
+    expect(only().state).toBe('revert_open');
+    expect(world.prs[1]!.request.body).toContain(
+      'could not tell which other resources use this value by now: parse error',
+    );
   });
 
   it('opens no revert when a person already restored the source', async () => {

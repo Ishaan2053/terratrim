@@ -1,4 +1,5 @@
-import type { Refusal } from '../core/types.js';
+import { failedCompletely } from '../changes/run-summary.js';
+import type { AttributeChange, Evidence, Refusal, TraceHop } from '../core/types.js';
 import { usd } from '../core/values.js';
 import { indent, type Paint, paintDiff, printable, wrap } from '../text/terminal.js';
 
@@ -9,10 +10,10 @@ export interface ScanReport {
   findings: {
     addresses: string[];
     monthlySavingUsd: number;
-    changes: { address: string; attribute: string; from: string | number | null; to: string | number }[];
-    evidence: { address: string; label: string; observed: string; projected?: string; limit?: string }[];
+    changes: ({ address: string } & AttributeChange)[];
+    evidence: ({ address: string } & Evidence)[];
     caveats: string[];
-    trail: { file: string; line: number; description: string }[];
+    trail: TraceHop[];
     diff: string;
   }[];
   refusals: Refusal[];
@@ -21,8 +22,13 @@ export interface ScanReport {
 }
 
 /** True if there was something to check and none of it could be, which usually means missing AWS access. */
-export function failedCompletely({ findings, refusals, errors }: ScanReport): boolean {
-  return errors.length > 0 && findings.length === 0 && refusals.length === 0;
+export function nothingChecked({ findings, refusals, errors }: ScanReport): boolean {
+  const failed = errors.length;
+  return failedCompletely({ checked: findings.length + refusals.length + failed, failed });
+}
+
+export function evidenceText({ label, observed, projected, limit }: Evidence): string {
+  return `${label}: ${observed}${projected ? `, expected ${projected}` : ''}${limit ? ` (limit ${limit})` : ''}`;
 }
 
 export function renderScan(report: ScanReport, paint: Paint, width: number): string {
@@ -32,24 +38,22 @@ export function renderScan(report: ScanReport, paint: Paint, width: number): str
   const paragraph = (text: string, pad: string) => line(pad + wrap(printable(text), width, pad));
 
   if (findings.length + refusals.length + errors.length === 0) {
-    return 'The state holds no EC2 instances, RDS databases or EBS volumes.\n';
+    return 'The state holds no EC2 instances, RDS databases or EBS volumes. Is it the state of this root module?\n';
   }
   if (findings.length > 0) {
     line(
       paint('bold', `${findings.length} ${findings.length === 1 ? 'finding' : 'findings'}, `) +
         paint('green', `about ${usd(totalMonthlySavingUsd)} a month at on-demand list prices`),
     );
-  } else if (!failedCompletely(report)) line(paint('bold', 'No savings found'));
+  } else if (!nothingChecked(report)) line(paint('bold', 'No savings found'));
 
   for (const item of findings) {
     line();
     line(
       `${paint('bold', printable(item.addresses.join(', ')))}  ${paint('green', `${usd(item.monthlySavingUsd)}/month`)}`,
     );
-    for (const { address, label, observed, projected, limit } of item.evidence) {
-      const name = item.addresses.length > 1 ? `${address} ${label}` : label;
-      const then = projected ? `, expected ${projected}` : '';
-      paragraph(`${name}: ${observed}${then}${limit ? ` (limit ${limit})` : ''}`, '  ');
+    for (const { address, ...evidence } of item.evidence) {
+      paragraph(`${item.addresses.length > 1 ? `${address} ` : ''}${evidenceText(evidence)}`, '  ');
     }
     paragraph(`Set at: ${item.trail.map((hop) => `${hop.description} (${hop.file}:${hop.line})`).join(' <- ')}`, '  ');
     line(indent(paintDiff(item.diff.trimEnd(), paint), '  '));

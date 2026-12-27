@@ -2,8 +2,8 @@ import { Inject, Injectable } from '@nestjs/common';
 import { CATALOG, type Catalog } from '../../core/ports.js';
 import type { MetricName } from '../../core/types.js';
 import { type CostRule, CostRuleFor, type CostRuleInput, type Proposal, Refused } from '../cost-rule.js';
-import { INSTANCE_CAVEATS, instanceSaving, networkHeadroom } from './ec2.js';
-import { guard, LIST_PRICE_CAVEAT, percentGuard, projectCpu, text } from './sizing.js';
+import { INSTANCE_CAVEATS, instanceSaving, networkHeadroom, statusGuard } from './ec2.js';
+import { LIST_PRICE_CAVEAT, percentGuard, projectCpu, text } from './sizing.js';
 
 /**
  * Newer families for the same work. Only pairs where both sides are x86-64 on Nitro, so the image already has the ENA and
@@ -39,7 +39,8 @@ export class Ec2GenerationRule implements CostRule {
     const saving = instanceSaving(this.catalog, resource, type, target.type);
     // Nothing shrinks, but a vCPU of another processor is not the same vCPU. A busy instance has no room for the difference.
     const cpu = projectCpu(input, current, target);
-    const network = networkHeadroom(input, target);
+    const network = networkHeadroom(input, current, target);
+    const status = statusGuard(input);
 
     return {
       changes: [{ attribute: 'instance_type', from: type, to: target.type }],
@@ -65,7 +66,7 @@ export class Ec2GenerationRule implements CostRule {
         INSTANCE_CAVEATS.restart,
         ...network.caveats,
       ],
-      guards: [percentGuard('cpu_percent', cpu.peak), guard('status_check_failed', 'above', 0), ...network.guards],
+      guards: [percentGuard('cpu_percent', cpu.peak), status, ...network.guards],
     };
   }
 }

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterAll, expect, it } from 'vitest';
 import { LEASE_MS } from '../../src/changes/workflow-lease.js';
 import { type ChangeState, TERMINAL_STATES } from '../../src/core/lifecycle.js';
+import type { Change } from '../../src/core/types.js';
 import { SqliteChangeStore } from '../../src/persistence/sqlite-change-store.js';
 import { createWorkflow } from '../support/workflow.js';
 import { config, HOUR, portsOf, simplified, World } from './world.js';
@@ -24,6 +25,8 @@ const READS = new Set([
   'events',
   'attempted',
   'abandonedBranches',
+  'deployments',
+  'findPullRequest',
   'headCommit',
   'readFiles',
   'getPullRequest',
@@ -84,10 +87,20 @@ export interface Scenario {
   leftovers?: string[];
 }
 
-/** Runs until the change is finished, restarting on the same database whenever the process dies. */
-async function live(scenario: Scenario, killAt: number) {
+/** A world and what happens in it after each tick, going by the state the database had then. */
+export interface Story {
+  world: World;
+  act(state: ChangeState | undefined): void;
+}
+
+function storyOf({ regress }: Scenario): Story {
   const world = new World();
-  if (scenario.regress) world.smallCpu = 99;
+  if (regress) world.smallCpu = 99;
+  return { world, act: () => people(world) };
+}
+
+/** Runs until the change is finished, restarting on the same database whenever the process dies. */
+async function live(scenario: Scenario, killAt: number, { world, act }: Story = storyOf(scenario)) {
   const path = freshPath();
   const killer = new Killer(killAt);
   let store = new SqliteChangeStore(path, { sync: false });
@@ -108,12 +121,14 @@ async function live(scenario: Scenario, killAt: number) {
   let state: ChangeState | undefined;
 
   for (let tick = 0; tick < 60; tick++) {
+    let died = false;
     for (const run of [() => workflow.scan(), () => workflow.advance()]) {
       await run().catch((error: unknown) => {
         if (!killer.dead) throw error;
       });
       if (killer.dead && !restarted) {
         restarted = true;
+        died = true;
         if (scenario.fastPeople) people(world);
         store.close();
         store = new SqliteChangeStore(path, { sync: false });
@@ -123,11 +138,11 @@ async function live(scenario: Scenario, killAt: number) {
         world.now += LEASE_MS;
       }
     }
-    // Everything is recorded, and one more scan and tick must leave it alone.
-    const settled = state !== undefined && TERMINAL_STATES.includes(state);
+    // Everything is recorded, and one more undisturbed scan and tick must leave it alone.
+    const before = state;
     state = store.list()[0]?.state;
-    if (settled) break;
-    people(world);
+    if (tick > 0 && !died && finished(before) && finished(state)) break;
+    act(state);
     world.now += 12 * HOUR;
   }
   const changes = store.list();
@@ -139,6 +154,9 @@ async function live(scenario: Scenario, killAt: number) {
   return { world, killer, changes, events };
 }
 
+/** Also if the change has been dropped. */
+const finished = (state: ChangeState | undefined) => state === undefined || TERMINAL_STATES.includes(state);
+
 export function people(world: World): void {
   for (const pr of world.prs) if (pr.state === 'open') world.merge(pr.number);
   world.apply();
@@ -147,7 +165,15 @@ export function people(world: World): void {
 export const HAPPY = ['proposed', 'pr_open', 'merged', 'watching', 'verified'];
 export const REVERT = ['proposed', 'pr_open', 'merged', 'watching', 'regressed', 'revert_open', 'reverted'];
 
-const COMMON = ['insert', 'saveRefusals', 'markAttempt', 'transition', 'ensurePullRequest', 'releaseLease'];
+const COMMON = [
+  'insert',
+  'saveRefusals',
+  'markAttempt',
+  'transition',
+  'ensurePullRequest',
+  'saveDeployments',
+  'releaseLease',
+];
 
 /** Kills the process at every point of the scenario in turn, one fresh world each. */
 export function killedAtEveryPoint(scenario: Scenario): void {
@@ -187,6 +213,25 @@ export function killedAtEveryPoint(scenario: Scenario): void {
     }
     if (scenario.colleague) expect(abandoned).toBeGreaterThan(0);
   });
+}
+
+/** Kills the process at every point of a story, and checks each world it leaves behind. */
+export async function survives(
+  tell: () => Story,
+  effects: string[],
+  check: (end: { world: World; changes: Change[]; events: ChangeState[] }, where: string) => void,
+): Promise<void> {
+  const scenario = { regress: false, fastPeople: false, real: false };
+  const clean = await live(scenario, -1, tell());
+  check(clean, 'not killed');
+  const { points } = clean.killer;
+  for (const name of effects) expect(points).toEqual(expect.arrayContaining([`before ${name}`, `after ${name}`]));
+  for (let killAt = 0; killAt < points.length; killAt++) {
+    const end = await live(scenario, killAt, tell());
+    const where = `killed at ${killAt}, ${points[killAt]}`;
+    expect(end.killer.dead, where).toBe(true);
+    check(end, where);
+  }
 }
 
 /** The id does not depend on anything that happens later, so one clean run tells which branches will be asked for. */

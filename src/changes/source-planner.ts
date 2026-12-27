@@ -1,4 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
+import type { FileSet, PlannedEdit } from '../core/types.js';
+import { type ConsumerSearch, findConsumers } from '../terraform/find-consumers.js';
+import { checkRootModule } from '../terraform/root-module.js';
 import { type PlanInput, type PlanOutput, planEdits } from '../terraform/trace.js';
 import { WORKFLOW_OPTIONS, type WorkflowOptions } from './changes.module-definition.js';
 
@@ -7,8 +10,20 @@ import { WORKFLOW_OPTIONS, type WorkflowOptions } from './changes.module-definit
 export class SourcePlanner {
   constructor(@Inject(WORKFLOW_OPTIONS) private readonly options: WorkflowOptions) {}
 
+  /** Throws if nothing could be planned from `files`, whatever the resources. */
+  check(files: FileSet): void {
+    const { rootDir, varFiles } = this.options;
+    checkRootModule({ files, rootDir, varFiles });
+  }
+
   plan(input: Omit<PlanInput, 'rootDir' | 'varFiles'>): PlanOutput {
     const { rootDir, varFiles } = this.options;
     return planEdits({ ...input, rootDir, varFiles });
+  }
+
+  /** The resources that use the edited values in `head`, which can be more than when they were planned in `base`. */
+  consumers(head: FileSet, base: FileSet, plan: PlannedEdit): ConsumerSearch {
+    const { rootDir, varFiles } = this.options;
+    return findConsumers({ files: head, rootDir, varFiles }, base, plan.edits);
   }
 }

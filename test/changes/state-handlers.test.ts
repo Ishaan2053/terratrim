@@ -4,7 +4,7 @@ import { Test } from '@nestjs/testing';
 import { expect, it } from 'vitest';
 import { HandlesState, type StateHandler } from '../../src/changes/state-handler.js';
 import { StateHandlerRegistry } from '../../src/changes/state-handler.registry.js';
-import { ACTIVE_STATES, type ChangeState } from '../../src/core/lifecycle.js';
+import { type ChangeState, HANDLED_STATES } from '../../src/core/lifecycle.js';
 
 function handler(name: string, state: ChangeState) {
   const type = {
@@ -26,11 +26,11 @@ async function start(...handlers: ReturnType<typeof handler>[]) {
   return module.get(StateHandlerRegistry);
 }
 
-const all = () => ACTIVE_STATES.map((state) => handler(`On_${state}`, state));
+const all = () => HANDLED_STATES.map((state) => handler(`On_${state}`, state));
 
 it('has a handler for every state with a next step, and none for the others', async () => {
   const registry = await start(...all());
-  for (const state of ACTIVE_STATES) expect(registry.for(state)).toBeDefined();
+  for (const state of HANDLED_STATES) expect(registry.for(state)).toBeDefined();
   expect(registry.for('verified')).toBeUndefined();
 });
 

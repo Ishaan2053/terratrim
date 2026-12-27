@@ -7,6 +7,16 @@ const MAX_DEPTH = 100;
 
 const BINARY = new Set<TokenType>(['||', '&&', '==', '!=', '>', '>=', '<', '<=', '+', '-', '*', '/', '%']);
 
+const CONTENT: Partial<Record<TokenType, string>> = {
+  ident: 'a name',
+  number: 'a number',
+  text: 'text',
+  'quote-open': 'a string',
+  'quote-close': 'the end of the string',
+  'heredoc-open': 'a heredoc',
+  'heredoc-close': 'the end of the heredoc',
+};
+
 type ExpressionNode = Expression extends infer E
   ? E extends unknown
     ? Omit<E, 'range' | 'references'>
@@ -391,7 +401,7 @@ export class Parser {
     ) {
       stack.pop();
     } else {
-      this.fail(token.start, `unexpected template directive "${keyword}"`);
+      this.fail(token.start, 'unexpected template directive');
     }
   }
 
@@ -505,11 +515,11 @@ export class Parser {
     this.fail(token.start, `expected ${wanted}, found ${this.describe(token)}`);
   }
 
+  /** Messages end up in logs and on the status page, and a var file may hold passwords, so content is never quoted. */
   private describe(token: Token): string {
     if (token.type === 'eof') return 'the end of the file';
     if (token.type === 'newline') return 'the end of the line';
-    const text = this.slice(token);
-    return JSON.stringify(text.length > 40 ? `${text.slice(0, 40)}...` : text);
+    return CONTENT[token.type] ?? `"${this.slice(token)}"`;
   }
 
   private fail(offset: number, message: string): never {

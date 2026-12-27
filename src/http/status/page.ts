@@ -61,7 +61,7 @@ ${data.refresh ? html`<meta http-equiv="refresh" content="60">` : NOTHING}
 <p class="soft">Terratrim</p>
 <h1>${data.repo}</h1>
 <p class="soft">${scanLine(data)}</p>
-${data.dryRun ? html`<p class="note"><strong>Dry run.</strong> Findings are listed, but no pull request is opened until <code>dryRun</code> is false.</p>` : NOTHING}
+${data.dryRun ? html`<p class="note"><strong>Dry run.</strong> Findings are listed, but no pull request is opened. Set <code>TERRATRIM_DRY_RUN=false</code> and restart when you agree with them.</p>` : NOTHING}
 ${data.unreadable.length > 0 ? html`<p class="note"><strong>Stored changes that cannot be read:</strong> ${data.unreadable.join(', ')}</p>` : NOTHING}
 <dl class="figures">
 <div class="main"><dt>Verified saving</dt><dd>${usd(total(inState('verified')))} <small class="soft">a month</small></dd></div>
@@ -74,7 +74,7 @@ ${data.unreadable.length > 0 ? html`<p class="note"><strong>Stored changes that 
 ${attention.length > 0 ? changeList('Needs attention', attention) : NOTHING}
 ${progress.length > 0 ? changeList('In progress', progress) : NOTHING}
 ${finished.length > 0 ? changeList('Finished', finished) : NOTHING}
-${data.changes.length > 0 ? NOTHING : html`<h2>Changes</h2><p class="soft">None yet.</p>`}
+${data.changes.length > 0 ? NOTHING : html`<h2>Changes</h2><p class="soft">${nothingYet(data)}</p>`}
 ${refusalList(data.refusals)}
 </main>
 <footer>
@@ -97,6 +97,12 @@ function scanLine({ lastScanAt, lastScanOk }: PageData): Html {
   return lastScanOk === false
     ? html`${last} <strong class="bad">The latest attempt failed, see the log.</strong>`
     : last;
+}
+
+function nothingYet({ lastScanAt, refusals }: PageData): string {
+  if (lastScanAt === null) return 'None yet. They appear here when the first scan has finished.';
+  if (refusals.length > 0) return 'None yet. The latest scan left every resource alone, for the reasons below.';
+  return 'None yet, and the latest scan found nothing to judge. Does the state hold EC2, RDS or EBS resources?';
 }
 
 const time = (at: string): Html => html`<time datetime="${at}">${at.slice(0, 16).replace('T', ' ')} UTC</time>`;

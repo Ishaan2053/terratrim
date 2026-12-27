@@ -1,10 +1,13 @@
 import { mkdtempSync, rmSync } from 'node:fs';
+import { type AddressInfo, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { NestExpressApplication } from '@nestjs/platform-express';
+import { SchedulerRegistry } from '@nestjs/schedule';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { serve } from '../../src/app/serve.js';
 import { loadServiceSettings } from '../../src/configuration/config.js';
+import { SqliteChangeStore } from '../../src/persistence/sqlite-change-store.js';
 import { loadShop, SHOP_DIR, SimWorld } from '../../src/sim/world.js';
 import { FakeAws } from '../support/fake-aws.js';
 import { FakeGitHub } from '../support/fake-github.js';
@@ -101,4 +104,20 @@ it('warns when it can be reached from elsewhere', async () => {
   await settled(app);
   await app.close();
   expect(log).toContain('There is no login');
+});
+
+it('stops its jobs and closes the database when the port is taken', async () => {
+  const other = createServer();
+  await new Promise<void>((done) => other.listen(0, '127.0.0.1', done));
+  const { port } = other.address() as AddressInfo;
+  const intervals = vi.spyOn(SchedulerRegistry.prototype, 'addInterval');
+  const close = vi.spyOn(SqliteChangeStore.prototype, 'close');
+  try {
+    await expect(boot({ ...env, TERRATRIM_PORT: String(port) })).rejects.toThrow('EADDRINUSE');
+  } finally {
+    other.close();
+  }
+  expect(intervals).toHaveBeenCalledTimes(2);
+  for (const registry of intervals.mock.contexts as SchedulerRegistry[]) expect(registry.getIntervals()).toEqual([]);
+  expect(close).toHaveBeenCalled();
 });

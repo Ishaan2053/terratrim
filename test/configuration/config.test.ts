@@ -2,7 +2,13 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { loadApiToken, loadConfig, loadCredentials, workflowOptions } from '../../src/configuration/config.js';
+import {
+  loadApiToken,
+  loadConfig,
+  loadCredentials,
+  loadServiceSettings,
+  workflowOptions,
+} from '../../src/configuration/config.js';
 
 let dir: string;
 beforeEach(() => {
@@ -50,6 +56,9 @@ describe('loadConfig', () => {
     [{ periodSeconds: 60 }, /periodSeconds/],
     [{ state: ['s3://bucket'] }, /state/],
     [{ rootDir: '../elsewhere' }, /rootDir/],
+    [{ githubUrl: 'ftp://github.internal' }, /githubUrl/],
+    [{ githubUrl: 'nonsense' }, /githubUrl/],
+    [{ githubUrl: 'https://github.internal/api/v3?token=x' }, /githubUrl/],
     [{ scanIntervalMinutes: 60 * 24 * 30 }, /scanIntervalMinutes/],
     [{ allowedHosts: ['http://terratrim.internal'] }, /allowedHosts/],
     [{ apiToken: 'x'.repeat(40) }, /unknown setting "apiToken"/],
@@ -72,12 +81,27 @@ describe('loadConfig', () => {
     expect(() => load()).toThrow(/^(?!.*SECRET).*terratrim\.json is not valid JSON/);
   });
 
+  it('refuses credentials in githubUrl, which would end up in the log', () => {
+    const attempt = () => load({ TERRATRIM_GITHUB_URL: 'https://me:SECRET@github.internal/api/v3' });
+    expect(attempt).toThrow(/^(?!.*SECRET)[\s\S]*TERRATRIM_GITHUB_URL: githubUrl must not contain credentials/);
+    expect(load({ TERRATRIM_GITHUB_URL: 'https://github.internal/api/v3' }).githubUrl).toMatch(/v3$/);
+  });
+
   it('fails when a named config file is missing, but not when the default one is', () => {
     expect(() => load({ TERRATRIM_CONFIG: 'other.json' })).toThrow(/other\.json/);
   });
 
   it('converts units for the workflow', () => {
     expect(workflowOptions(load({ TERRATRIM_SOAK_HOURS: '24' }))).toMatchObject({ soakMs: 86_400_000, dryRun: true });
+  });
+});
+
+describe('loadServiceSettings', () => {
+  it('names everything that is missing at once, credentials included', () => {
+    const attempt = () => loadServiceSettings({}, dir);
+    for (const part of [/TERRATRIM_REPO/, /TERRATRIM_STATE/, /GITHUB_TOKEN/, /terratrim\.json/]) {
+      expect(attempt).toThrow(part);
+    }
   });
 });
 

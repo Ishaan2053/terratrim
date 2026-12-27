@@ -68,6 +68,12 @@ export class MetricsController {
         }),
       },
       {
+        name: 'terratrim_job_failed_items_total',
+        help: 'Resources (scan) or changes (advance) that failed in runs since the process started.',
+        type: 'counter',
+        samples: JOBS.map((job) => ({ labels: { job }, value: this.jobs.status(job).failedItems })),
+      },
+      {
         name: 'terratrim_job_last_success_timestamp_seconds',
         help: 'When the job last succeeded, absent if it never has.',
         type: 'gauge',

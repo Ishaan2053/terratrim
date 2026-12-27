@@ -5,6 +5,7 @@ import { loadCatalog } from '../../src/aws/catalog.js';
 import { ChangeWorkflow } from '../../src/changes/change-workflow.js';
 import { ChangesModule } from '../../src/changes/changes.module.js';
 import type { WorkflowOptions } from '../../src/changes/changes.module-definition.js';
+import type { RunSummary } from '../../src/changes/run-summary.js';
 import { ScanService } from '../../src/changes/scan.service.js';
 import { ClockModule } from '../../src/clock/clock.module.js';
 import {
@@ -35,8 +36,8 @@ export interface Ports {
 }
 
 export interface Workflow {
-  scan(): Promise<void>;
-  advance(): Promise<void>;
+  scan(): Promise<RunSummary | null>;
+  advance(): Promise<RunSummary | null>;
   module: TestingModule;
 }
 

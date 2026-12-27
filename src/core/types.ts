@@ -101,7 +101,10 @@ export type MetricName =
   | 'network_bytes_per_second'
   | 'status_check_failed'
   | 'volume_iops'
-  | 'volume_throughput_mibps';
+  | 'volume_throughput_mibps'
+  /** The busiest minute of the period. Only volumes on Nitro instances have these. */
+  | 'volume_peak_iops'
+  | 'volume_peak_throughput_mibps';
 
 export interface DataPoint {
   /** Epoch milliseconds, start of the period. */
@@ -128,7 +131,21 @@ export interface TimeRange {
 // ---------------------------------------------------------------- source edits
 
 /** Repo-relative POSIX path -> file content. */
-export type FileSet = ReadonlyMap<string, string>;
+export interface FileSet extends ReadonlyMap<string, string> {
+  /** Files and links that exist but were not read, by path. What depends on one has to be refused. */
+  readonly unread?: ReadonlyMap<string, UnreadFile>;
+  /** Where the files come from, if known. A module source can name the same repository by its URL. */
+  readonly repository?: { name: string; baseBranch: string };
+}
+
+export interface UnreadFile {
+  /** Completes the sentence "`path` is ...". */
+  reason: string;
+  /** Only for a symbolic link: the path it leads to, or null if that is not in the repository. */
+  target?: string | null;
+  /** What could be decoded, if anything. Too damaged to parse or edit, but good enough to look for names in. */
+  text?: string;
+}
 
 /** Replaces `[start, end)` (UTF-16 string offsets) in `file`. `start === end` inserts. */
 export interface SourceEdit {
@@ -167,11 +184,30 @@ export interface Change {
   plan: PlannedEdit;
   prNumber: number | null;
   mergeCommit: string | null;
-  /** When every affected resource was first seen live at its target. */
+  /** When the watched resources were all seen live at their target for the first time. */
   deployedAt: number | null;
   revertPrNumber: number | null;
   /** Why we entered the current state, for humans. */
   reason: string | null;
+}
+
+/** What has been seen of one resource since its change was merged. */
+export interface Deployment {
+  /**
+   * Which recommendation of the change it belongs to: `keyOf` its resource. The address alone is not enough, because
+   * every workspace has the same ones.
+   */
+  key: string;
+  /** The instance last seen at the target. An apply can replace it under the same address. */
+  resourceId: string | null;
+  /** When the resource was first seen at the target. Null if it never was. */
+  deployedAt: number | null;
+  /** Since when this instance has been at the target without a break. Null while it is not. */
+  runningSince: number | null;
+  /** Since when AWS has not known the resource. Null while it does. */
+  missingSince: number | null;
+  /** Whether someone gave it the original size back, and nobody has applied the new one since. */
+  rolledBack: boolean;
 }
 
 export interface ChangeEvent {

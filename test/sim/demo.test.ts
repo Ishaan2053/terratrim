@@ -5,7 +5,7 @@ import { painter } from '../../src/text/terminal.js';
 
 async function play(colour: boolean) {
   const lines: string[] = [];
-  const result = await runDemo((line) => lines.push(line), painter(colour));
+  const result = await runDemo((line) => lines.push(line), painter(colour), 'node dist/main.js');
   return { result, text: lines.join('\n') };
 }
 
@@ -28,4 +28,5 @@ it('tells the whole story, the same way every time, and says it is simulated', {
   expect(grown).toBeGreaterThan(64);
   expect(reverted).toBeLessThan(64);
   expect(first.text).not.toContain('\u001b');
+  expect(first.text.split('\n').at(-1)).toContain('node dist/main.js scan --help');
 });

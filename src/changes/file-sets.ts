@@ -1,7 +1,11 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { FileSet, SourceEdit } from '../core/types.js';
 
 export function sameFiles(a: FileSet, b: FileSet): boolean {
-  return a === b || (a.size === b.size && [...a].every(([path, content]) => b.get(path) === content));
+  if (a === b) return true;
+  if (a.size !== b.size || ![...a].every(([path, content]) => b.get(path) === content)) return false;
+  // What could not be read can still lead to a refusal.
+  return isDeepStrictEqual(a.unread ?? new Map(), b.unread ?? new Map());
 }
 
 export function pick(files: FileSet, paths: Iterable<string>): FileSet {

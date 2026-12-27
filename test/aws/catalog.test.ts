@@ -60,9 +60,13 @@ describe('shipped catalog', () => {
       vcpu: 8,
       memoryGiB: 32,
       networkGbps: { value: 10, burst: true },
+      networkBaselineGbps: 2.5,
       localStorage: false,
       burstable: false,
     });
+    expect(catalog.ec2('m5.8xlarge')?.networkBaselineGbps).toBe(10);
+    expect(catalog.ec2('r4.large')?.networkBaselineGbps).toBeNull();
+    expect(catalog.ec2('m7i-flex.large')?.burstable).toBe(true);
     expect(catalog.ec2('m5d.large')?.localStorage).toBe(true);
     expect(catalog.ec2('t3.micro')?.burstable).toBe(true);
     expect(catalog.rds('db.t4g.medium')).toMatchObject({ family: 'db.t4g', burstable: true });

@@ -1,5 +1,6 @@
 import type { Change, Guard, Recommendation } from '../core/types.js';
 import { totalSaving, usd } from '../core/values.js';
+import type { ConsumerSearch } from '../terraform/find-consumers.js';
 
 export interface PrText {
   title: string;
@@ -23,6 +24,8 @@ const METRIC_LABELS: Record<Guard['metric'], string> = {
   status_check_failed: 'Failed status checks',
   volume_iops: 'Volume IOPS',
   volume_throughput_mibps: 'Volume throughput',
+  volume_peak_iops: 'Volume IOPS in the busiest minute',
+  volume_peak_throughput_mibps: 'Volume throughput in the busiest minute',
 };
 
 /** One line, no control or text-direction characters, and nothing GitHub turns into a mention or issue link. */
@@ -84,6 +87,24 @@ function omitted(change: Change): string[] {
   return count > 0 ? [`${count} more resources are changed in the same way and not listed here.`] : [];
 }
 
+function sideEffects({ addresses, problems }: ConsumerSearch): string[] {
+  const listed = addresses.slice(0, MAX_RESOURCES).map((address) => `- ${code(address)}`);
+  if (addresses.length > MAX_RESOURCES) listed.push(`- and ${addresses.length - MAX_RESOURCES} more`);
+  return [
+    ...(listed.length > 0
+      ? [
+          '**Other resources use this value too.** They started after the change, and merging this resizes them as well:',
+          listed.join('\n'),
+        ]
+      : []),
+    ...(problems[0] !== undefined
+      ? [
+          `**Check the plan.** Terratrim could not tell which other resources use this value by now: ${text(problems[0])}`,
+        ]
+      : []),
+  ];
+}
+
 function guardLine(guard: Guard): string {
   const limit =
     guard.metric === 'freeable_memory_bytes'
@@ -94,7 +115,7 @@ function guardLine(guard: Guard): string {
           ? `${Number((guard.threshold * 1000).toFixed(2))} ms`
           : guard.metric === 'network_bytes_per_second'
             ? `${(guard.threshold / 1e6).toFixed(1)} MB/s`
-            : guard.metric === 'volume_throughput_mibps'
+            : guard.metric.endsWith('_mibps')
               ? `${Number(guard.threshold.toFixed(1))} MiB/s`
               : String(Number(guard.threshold.toFixed(2)));
   const points = guard.sustainedPoints === 1 ? 'one datapoint' : `${guard.sustainedPoints} datapoints in a row`;
@@ -109,7 +130,9 @@ export function renderChangePr(change: Change): PrText {
   const total = usd(totalSaving(change.recommendations));
   const title = clip(`Resize ${subject(change)} (saves about ${total}/month)`);
   const caveats = unique(change.recommendations.flatMap((item) => item.caveats.map((caveat) => `- ${text(caveat)}`)));
-  const guards = unique(change.recommendations.flatMap((item) => item.guards.map(guardLine)));
+  // A guard below zero only asks for data to arrive.
+  const canTrip = ({ breachWhen, threshold }: Guard) => breachWhen === 'above' || threshold > 0;
+  const guards = unique(change.recommendations.flatMap((item) => item.guards.filter(canTrip).map(guardLine)));
 
   const sections = [
     '## What changes',
@@ -166,7 +189,8 @@ export function renderChangePr(change: Change): PrText {
   return { title, body: `${sections.join('\n\n')}\n`, commitMessage };
 }
 
-export function renderRevertPr(change: Change): PrText {
+/** `newConsumers` are the resources that use the value but were not part of the change. */
+export function renderRevertPr(change: Change, newConsumers: ConsumerSearch = { addresses: [], problems: [] }): PrText {
   const reason = change.reason ?? 'A watched metric went past its limit.';
   const title = clip(`Revert resize of ${subject(change)}`);
   const original = change.prNumber === null ? 'an earlier pull request' : `#${change.prNumber}`;
@@ -186,6 +210,7 @@ export function renderRevertPr(change: Change): PrText {
       ),
     ),
     ...omitted(change),
+    ...sideEffects(newConsumers),
     '## What to do',
     'If the smaller size is the cause, merge this and apply it: Terratrim never applies Terraform, so nothing is restored until you do. Resizing can restart the resource.',
     'If something else caused it, close this pull request. The smaller size stays and Terratrim stops watching this change.',

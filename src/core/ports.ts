@@ -1,5 +1,15 @@
 import type { ChangeState } from './lifecycle.js';
-import type { Change, ChangeEvent, FileSet, ManagedResource, MetricName, Refusal, Series, TimeRange } from './types.js';
+import type {
+  Change,
+  ChangeEvent,
+  Deployment,
+  FileSet,
+  ManagedResource,
+  MetricName,
+  Refusal,
+  Series,
+  TimeRange,
+} from './types.js';
 
 /** Injection tokens. Always inject with an explicit `@Inject(TOKEN)`; we never rely on emitted type metadata. */
 export const CLOUD = Symbol('Cloud');
@@ -26,6 +36,15 @@ export interface Cloud {
   liveAttributes(resource: ManagedResource): Promise<Record<string, string | number> | null>;
   /** Tags as seen live, used for autoscaling detection and opt-out. */
   tags(resource: ManagedResource): Promise<Record<string, string>>;
+  /** What AWS can tell about when the resource last changed size, as far back as `range` goes. */
+  sizeHistory(resource: ManagedResource, range: TimeRange, periodSeconds: number): Promise<SizeHistory>;
+}
+
+export interface SizeHistory {
+  /** Metrics from before this moment were measured on another size. Null if no change was seen. */
+  changedAt: number | null;
+  /** From here on a change would have been seen. Before it, nobody can say which size the metrics belong to. */
+  knownFrom: number;
 }
 
 export interface PullRequest {
@@ -61,6 +80,7 @@ export interface Forge {
   /**
    * Every Terraform file in the repository (see `isTerraformPath`), not only those under the configured root. The tracer
    * needs the others to notice that a module is shared with another root, or that an unread file overrides a value.
+   * Symbolic links, whatever they lead to, and files that are too large or not text are listed as `unread`.
    */
   readFiles(commit: string): Promise<FileSet>;
   /**
@@ -70,6 +90,11 @@ export interface Forge {
    */
   ensurePullRequest(request: OpenPullRequest): Promise<PullRequest>;
   getPullRequest(number: number): Promise<PullRequest>;
+  /**
+   * The pull request of a branch, in any state. Null only if there certainly is none: the implementation must allow for
+   * listings that lag behind.
+   */
+  findPullRequest(branch: string): Promise<PullRequest | null>;
 }
 
 export interface StateSource {
@@ -119,6 +144,15 @@ export interface ChangeStore {
   note(id: string, state: ChangeState, reason: string, at: number): boolean;
   /** Forgets a `proposed` change that never reached the forge. */
   withdraw(id: string): boolean;
+  /**
+   * Forgets a `proposed` change although a pull request was attempted. The current branch must be known to have none.
+   * `abandoned` is the count that was based on: returns false, changing nothing, if it or the state has moved on.
+   */
+  withdrawAttempted(id: string, abandoned: number): boolean;
+  /** What is known about the resources of a change. Empty until it has been merged. */
+  deployments(id: string): Deployment[];
+  /** Inserts or replaces by key. Does nothing if the change is no longer in `state`. */
+  saveDeployments(id: string, state: ChangeState, deployments: readonly Deployment[]): void;
 }
 
 /** A place in the order of `ids`. */
@@ -144,7 +178,10 @@ export interface InstanceSpec {
   memoryGiB: number;
   /** Advertised network, Gbps. `burst` means "Up to". Null if AWS does not publish a number. */
   networkGbps: { value: number; burst: boolean } | null;
+  /** What remains of "Up to" once burst credits are spent. Null if we do not know it. */
+  networkBaselineGbps: number | null;
   localStorage: boolean;
+  /** Full CPU speed is not guaranteed all the time: `t` and `-flex` families. */
   burstable: boolean;
 }
 

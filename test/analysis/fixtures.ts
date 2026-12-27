@@ -13,16 +13,17 @@ const spec = (type: string, vcpu: number, memoryGiB: number, more: Partial<Insta
   vcpu,
   memoryGiB,
   networkGbps: { value: 10, burst: true },
+  networkBaselineGbps: null,
   localStorage: false,
   burstable: false,
   ...more,
 });
 
 export const SPECS: InstanceSpec[] = [
-  spec('m5.large', 2, 8),
-  spec('m5.xlarge', 4, 16),
-  spec('m5.12xlarge', 48, 192, { networkGbps: { value: 12, burst: false } }),
-  spec('m5.16xlarge', 64, 256, { networkGbps: { value: 20, burst: false } }),
+  spec('m5.large', 2, 8, { networkBaselineGbps: 0.75 }),
+  spec('m5.xlarge', 4, 16, { networkBaselineGbps: 1.25 }),
+  spec('m5.12xlarge', 48, 192, { networkGbps: { value: 12, burst: false }, networkBaselineGbps: 12 }),
+  spec('m5.16xlarge', 64, 256, { networkGbps: { value: 20, burst: false }, networkBaselineGbps: 20 }),
   spec('m4.large', 2, 8, { networkGbps: null }),
   spec('m4.xlarge', 4, 16),
   spec('t3.large', 2, 8, { burstable: true }),
@@ -91,4 +92,10 @@ export function resource(kind: ManagedResource['kind'], attributes: Record<strin
 export function hourly(metric: MetricName, rest: number, first: number[] = []): Series {
   const points = Array.from({ length: PERIODS }, (_, i) => ({ t: RANGE.from + i * HOUR, v: first[i] ?? rest }));
   return { metric, periodSeconds: 3600, points };
+}
+
+/** Five-minute points filling RANGE, for what an hourly average would hide. */
+export function fine(metric: MetricName, at: (index: number) => number): Series {
+  const points = Array.from({ length: PERIODS * 12 }, (_, i) => ({ t: RANGE.from + (i * HOUR) / 12, v: at(i) }));
+  return { metric, periodSeconds: 300, points };
 }

@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { clientOptions } from '../aws/client-options.js';
 import type { StateSource } from '../core/ports.js';
 import { codeOf } from '../core/values.js';
 
@@ -22,7 +23,7 @@ export function createStateSource({ locations, cwd, region }: StateLocations): S
   if (local.length > 0) sources.push(new FileStateSource(local));
   if (remote.length > 0) {
     // The bucket may live in another region than the resources.
-    sources.push(new S3StateSource(new S3Client({ region, followRegionRedirects: true }), remote));
+    sources.push(new S3StateSource(new S3Client({ ...clientOptions(region), followRegionRedirects: true }), remote));
   }
   return { load: async () => (await Promise.all(sources.map((source) => source.load()))).flat() };
 }

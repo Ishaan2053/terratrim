@@ -7,6 +7,7 @@ import { ChangeRecorder } from '../change-recorder.js';
 import { WORKFLOW_OPTIONS, type WorkflowOptions } from '../changes.module-definition.js';
 import { pick, sameFiles } from '../file-sets.js';
 import { renderChangePr } from '../pr-text.js';
+import { tooSmall } from '../proposal.js';
 import { ProposalRefresher } from '../proposal-refresher.js';
 import { PullRequestService } from '../pull-request.service.js';
 import type { RunReads } from '../run-reads.js';
@@ -30,13 +31,17 @@ export class ProposedHandler implements StateHandler {
   ) {}
 
   async handle(proposed: Change, reads: RunReads): Promise<void> {
+    const attempted = this.store.attempted(proposed.id);
+    // The minimum may have been raised since the scan. What was attempted already is finished all the same.
+    const small = attempted ? null : tooSmall(proposed.recommendations, this.options.minMonthlySavingUsd);
+    if (small !== null) return this.refresher.drop(proposed, small);
+
     const stale = this.clock.now() - proposed.updatedAt > MAX_PROPOSAL_AGE_MS;
     if (this.options.dryRun) {
       // Nothing is opened, but findings are still shown to people, so they must not go stale.
       if (stale) await this.refresher.refresh(proposed, reads, await this.forge.headCommit());
       return;
     }
-    const attempted = this.store.attempted(proposed.id);
     // An earlier attempt may already have opened its pull request, so finishing it does not add one.
     if (!attempted && this.store.ids(['pr_open']).length >= this.options.maxOpenPrs) return;
 

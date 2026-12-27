@@ -1,16 +1,18 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { ACTIVE_STATES, type ChangeState } from '../core/lifecycle.js';
+import { ACTIVE_STATES, type ChangeState, TERMINAL_STATES } from '../core/lifecycle.js';
 import { CHANGE_STORE, type ChangeStore, CLOCK, type Clock, FORGE, type Forge } from '../core/ports.js';
 import type { Change, ManagedResource, Recommendation, Refusal, RuleResult } from '../core/types.js';
 import { messageOf, totalSaving } from '../core/values.js';
 import { DomainEvents } from '../events/domain-events.js';
 import { WorkflowFailure, WorkflowNotice } from '../events/events.js';
+import { keyOf } from '../terraform/addresses.js';
 import type { PlanOutput } from '../terraform/trace.js';
 import { ChangeRecorder } from './change-recorder.js';
 import { WORKFLOW_OPTIONS, type WorkflowOptions } from './changes.module-definition.js';
-import { changeId, targets, withoutSecrets } from './proposal.js';
+import { changeId, decisions, tooSmall, withoutSecrets } from './proposal.js';
 import { ResourceEvaluator } from './resource-evaluator.js';
 import { RunReadsFactory } from './run-reads.js';
+import type { RunSummary } from './run-summary.js';
 import { SourcePlanner } from './source-planner.js';
 import { WorkflowLease } from './workflow-lease.js';
 
@@ -34,28 +36,33 @@ export class ScanService {
     @Inject(DomainEvents) private readonly events: DomainEvents,
   ) {}
 
-  /** Rejects if state or source cannot be read at all. A resource that fails is reported and skipped. */
-  scan(): Promise<void> {
+  /**
+   * Rejects if state or source cannot be read at all, or the root module is missing. A resource that fails is reported and skipped. Null if another
+   * process is at work.
+   */
+  scan(): Promise<RunSummary | null> {
     return this.lease.exclusively(() => this.run());
   }
 
-  private async run(): Promise<void> {
+  private async run(): Promise<RunSummary> {
     const reads = this.reads.create();
     const resources = await reads.resources();
     const baseCommit = await this.forge.headCommit();
     const files = await reads.files(baseCommit);
+    // Before any metric is read, which takes the longest.
+    this.planner.check(files);
 
     const busy = this.busyAddresses();
-    const { recommendations, refusals } = await this.evaluateAll(
-      resources.filter((resource) => !busy.has(resource.address)),
-    );
+    const idle = resources.filter((resource) => !busy.has(resource.address));
+    const { recommendations, refusals } = await this.evaluateAll(idle);
     // Every resource is passed, not only the idle ones, so the planner can see who else shares a value.
     const planned = this.planner.plan({ files, resources, recommendations });
-    const { candidates, tooSmall } = this.toCandidates(planned.plans, baseCommit);
+    const { candidates, belowMinimum } = this.toCandidates(planned.plans, baseCommit);
 
     this.lease.renew();
-    this.store.saveRefusals([...refusals, ...planned.refusals, ...tooSmall], this.clock.now());
+    this.store.saveRefusals([...refusals, ...planned.refusals, ...belowMinimum], this.clock.now());
     this.propose(candidates);
+    return { checked: idle.length, failed: refusals.filter(({ code }) => code === 'evaluation-failed').length };
   }
 
   private async evaluateAll(resources: ManagedResource[]) {
@@ -87,15 +94,14 @@ export class ScanService {
   private toCandidates(plans: PlanOutput['plans'], baseCommit: string) {
     const { minMonthlySavingUsd, rootDir } = this.options;
     const candidates: Change[] = [];
-    const tooSmall: Refusal[] = [];
+    const belowMinimum: Refusal[] = [];
     // One moment for the whole scan: changes are listed by age, and within a scan the largest saving must come first.
     const now = this.clock.now();
     for (const { recommendations, plan } of plans) {
-      const total = totalSaving(recommendations);
-      if (total < minMonthlySavingUsd) {
-        const detail = `Saves about $${total.toFixed(2)} a month, below the configured minimum of $${minMonthlySavingUsd}`;
+      const detail = tooSmall(recommendations, minMonthlySavingUsd);
+      if (detail !== null) {
         for (const { resource } of recommendations) {
-          tooSmall.push({ address: resource.address, code: 'no-saving', detail });
+          belowMinimum.push({ address: resource.address, code: 'no-saving', detail });
         }
         continue;
       }
@@ -111,29 +117,27 @@ export class ScanService {
         mergeCommit: null,
         deployedAt: null,
         revertPrNumber: null,
-        reason: `Saves about $${total.toFixed(2)} a month`,
+        reason: `Saves about $${totalSaving(recommendations).toFixed(2)} a month`,
       });
     }
     candidates.sort(
       (a, b) => totalSaving(b.recommendations) - totalSaving(a.recommendations) || (a.id < b.id ? -1 : 1),
     );
-    return { candidates, tooSmall };
+    return { candidates, belowMinimum };
   }
 
   private propose(candidates: Change[]): void {
     const { dryRun, maxOpenPrs } = this.options;
     // Read again: a long scan may have outlived the list it started from.
     const taken = this.busyAddresses();
-    const rejected = new Set(
-      this.store.list({ states: REJECTED_STATES }).flatMap((change) => targets(change.recommendations)),
-    );
+    const rejected = this.rejected();
     // A dry run opens nothing, so there is no reason to hide findings behind the limit.
     let slots = dryRun ? Infinity : maxOpenPrs - this.store.ids(['proposed', 'pr_open']).length;
     let postponed = 0;
     let declined = 0;
     for (const change of candidates) {
       if (change.plan.affected.some((address) => taken.has(address))) continue;
-      if (targets(change.recommendations).some((target) => rejected.has(target))) declined++;
+      if (decisions(change.recommendations).some((decision) => rejected.has(decision))) declined++;
       else if (slots <= 0) postponed++;
       else if (this.recorder.propose(change)) slots--;
     }
@@ -145,6 +149,18 @@ export class ScanService {
       const message = `Findings left out because they were closed or reverted before: ${declined}`;
       this.events.publish(new WorkflowNotice(message));
     }
+  }
+
+  /** Also of a change that went on without the resource that somebody rolled back. */
+  private rejected(): Set<string> {
+    return new Set(
+      this.store.list({ states: TERMINAL_STATES }).flatMap(({ id, state, recommendations }) => {
+        if (REJECTED_STATES.includes(state)) return decisions(recommendations);
+        const undone = this.store.deployments(id).filter(({ rolledBack }) => rolledBack);
+        const keys = new Set(undone.map(({ key }) => key));
+        return decisions(recommendations.filter(({ resource }) => keys.has(keyOf(resource))));
+      }),
+    );
   }
 
   private busyAddresses(): Set<string> {

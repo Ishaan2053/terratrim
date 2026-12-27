@@ -19,6 +19,12 @@ const insideRepo = text.refine(
   (path) => !/^([/\\]|[a-z]:)/i.test(path) && !posix.normalize(path.replaceAll('\\', '/')).startsWith('..'),
   { error: 'must be a path inside the repository' },
 );
+/** Text that is no URL at all is reported by the schema itself. */
+function isPlainUrl(text: string): boolean {
+  if (!URL.canParse(text)) return true;
+  const { username, password, search, hash } = new URL(text);
+  return !(username || password || search || hash);
+}
 const list = <T extends z.ZodType>(item: T) => z.array(item, { error: 'must be a list' });
 
 const schema = z
@@ -32,6 +38,8 @@ const schema = z
     baseBranch: text.default('main'),
     githubUrl: z
       .url({ protocol: /^https?$/, error: 'must be an http or https URL' })
+      // The URL is quoted in errors, and so in the log.
+      .refine(isPlainUrl, { error: 'must not contain credentials, a query or a fragment' })
       .nullable()
       .default(null),
     rootDir: insideRepo.default('.'),
@@ -149,9 +157,12 @@ export function loadServiceSettings(env: Env, cwd: string): ServiceSettings {
   if (!repo || state.length === 0) {
     const missing = [
       ...(repo ? [] : ['  - repo (TERRATRIM_REPO): the GitHub repository, as owner/name']),
-      ...(state.length > 0 ? [] : ['  - state (TERRATRIM_STATE): Terraform state files or s3:// locations']),
+      ...(state.length > 0 ? [] : ['  - state (TERRATRIM_STATE): Terraform state files or s3://bucket/key']),
+      ...(hasCredentials(env) ? [] : ['  - GITHUB_TOKEN, or the variables of a GitHub App: only from the environment']),
     ];
-    throw new Error(`Missing configuration\n${missing.join('\n')}`);
+    throw new Error(
+      `Missing configuration\n${missing.join('\n')}\nSet the variables, or put repo and state in terratrim.json. See docs/configuration.md`,
+    );
   }
   return { config: { ...config, repo }, credentials: loadCredentials(env, cwd), apiToken: loadApiToken(env) };
 }
@@ -166,6 +177,8 @@ export function loadApiToken(env: Env): string | null {
   }
   return token;
 }
+
+const hasCredentials = (env: Env): boolean => Boolean(env['GITHUB_TOKEN']?.trim() || env['GITHUB_APP_ID']?.trim());
 
 /** Credentials come from the environment only, so that they never end up in a committed file. */
 export function loadCredentials(env: Env, cwd: string): GitHubCredentials {

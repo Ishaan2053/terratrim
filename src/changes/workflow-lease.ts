@@ -24,9 +24,13 @@ export class WorkflowLease {
     @Inject(DomainEvents) private readonly events: DomainEvents,
   ) {}
 
-  exclusively(run: () => Promise<void>): Promise<void> {
+  /** Null if the run did not happen, or not to its end, because another process holds the lease. */
+  exclusively<T>(run: () => Promise<T>): Promise<T | null> {
     const result = this.queue.then(() => this.hold(run));
-    this.queue = result.catch(() => {});
+    this.queue = result.then(
+      () => {},
+      () => {},
+    );
     return result;
   }
 
@@ -35,16 +39,17 @@ export class WorkflowLease {
     if (!this.acquire()) throw new LeaseLost('Stopped early: another process took over');
   }
 
-  private async hold(run: () => Promise<void>): Promise<void> {
+  private async hold<T>(run: () => Promise<T>): Promise<T | null> {
     if (!this.acquire()) {
       this.events.publish(new WorkflowNotice('Another process is already working on this database'));
-      return;
+      return null;
     }
     try {
-      await run();
+      return await run();
     } catch (error) {
       if (!(error instanceof LeaseLost)) throw error;
       this.events.publish(new WorkflowNotice(error.message));
+      return null;
     } finally {
       this.release();
     }

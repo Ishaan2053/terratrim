@@ -171,8 +171,26 @@ describe('errors', () => {
 
   it('describes the problem in plain words', () => {
     expect(errorAt('a = \n').message).toBe('dir/t.tf:1:5: expected a value, found the end of the line');
+    expect(errorAt('a = ]').message).toBe('dir/t.tf:1:5: expected a value, found "]"');
     expect(errorAt('a = [1').message).toBe('dir/t.tf:1:5: "[" is never closed');
   });
+});
+
+// Messages reach the database and the status page, and var files hold passwords.
+it.each([
+  'password = "a" S3cret',
+  'password = "a" "S3cret"',
+  'password = "a" 12345678S3cret',
+  'password = S3cret"',
+  'password = "S3cret',
+  'password = "a%{S3cret}"',
+  'password = "\\S3cret"',
+  'password = <<S3cret x',
+  'password = {\n  a = "b" S3cret = 1\n}',
+  'S3cret',
+  'a "x${S3cret}" {}',
+])('does not quote content in the error for %j', (source) => {
+  expect(errorAt(source).message).not.toMatch(/S3cret|12345678/);
 });
 
 describe('hostile input', () => {

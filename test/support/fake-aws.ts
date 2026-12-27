@@ -27,6 +27,8 @@ const RAW: Record<string, { metric: MetricName; stat: string; from: (v: number, 
   'AWS/RDS DatabaseConnections': { metric: 'db_connections', stat: 'Maximum', from: (v) => v },
   'AWS/RDS ReadLatency': { metric: 'read_latency_seconds', stat: 'Maximum', from: (v) => v },
   'AWS/RDS WriteLatency': { metric: 'write_latency_seconds', stat: 'Maximum', from: (v) => v },
+  'AWS/EBS VolumeAvgIOPS': { metric: 'volume_peak_iops', stat: 'Maximum', from: (v) => v },
+  'AWS/EBS VolumeAvgThroughput': { metric: 'volume_peak_throughput_mibps', stat: 'Maximum', from: (v) => v * 1024 },
   'AWS/EBS VolumeReadOps': { metric: 'volume_iops', stat: 'Sum', from: (v, p) => v * p * 0.5 },
   'AWS/EBS VolumeWriteOps': { metric: 'volume_iops', stat: 'Sum', from: (v, p) => v * p * 0.5 },
   'AWS/EBS VolumeReadBytes': { metric: 'volume_throughput_mibps', stat: 'Sum', from: (v, p) => v * p * 2 ** 19 },
@@ -92,9 +94,9 @@ export class FakeAws {
     const action = form.get('Action')!;
     this.calls.add(action);
     if (action === 'DescribeInstances') {
-      const { live, tags, id } = await this.describe(form.get('InstanceId.1')!);
+      const { live, tags, id, sizedAt } = await this.describe(form.get('InstanceId.1')!);
       return xml(
-        `<DescribeInstancesResponse><reservationSet><item><instancesSet><item><instanceId>${id}</instanceId><instanceType>${live['instance_type']}</instanceType><instanceState><code>16</code><name>running</name></instanceState><tagSet>${tags}</tagSet></item></instancesSet></item></reservationSet></DescribeInstancesResponse>`,
+        `<DescribeInstancesResponse><reservationSet><item><instancesSet><item><instanceId>${id}</instanceId><instanceType>${live['instance_type']}</instanceType><launchTime>${sizedAt ?? '2020-01-01T00:00:00.000Z'}</launchTime><instanceState><code>16</code><name>running</name></instanceState><tagSet>${tags}</tagSet></item></instancesSet></item></reservationSet></DescribeInstancesResponse>`,
       );
     }
     if (action === 'DescribeVolumes') {
@@ -107,6 +109,13 @@ export class FakeAws {
       const { live, id } = await this.describe(form.get('DBInstanceIdentifier')!);
       return xml(
         `<DescribeDBInstancesResponse><DescribeDBInstancesResult><DBInstances><DBInstance><DBInstanceIdentifier>${id}</DBInstanceIdentifier><DBInstanceClass>${live['instance_class']}</DBInstanceClass></DBInstance></DBInstances></DescribeDBInstancesResult></DescribeDBInstancesResponse>`,
+      );
+    }
+    if (action === 'DescribeEvents') {
+      const { id, sizedAt } = await this.describe(form.get('SourceIdentifier')!);
+      const event = `<Event><SourceIdentifier>${id}</SourceIdentifier><SourceType>db-instance</SourceType><Message>Finished applying modification to DB instance class</Message><Date>${sizedAt}</Date></Event>`;
+      return xml(
+        `<DescribeEventsResponse><DescribeEventsResult><Events>${sizedAt ? event : ''}</Events></DescribeEventsResult></DescribeEventsResponse>`,
       );
     }
     throw new Error(`unexpected action ${action}`);
@@ -124,7 +133,8 @@ export class FakeAws {
     const tags = Object.entries(await this.world.account.cloud.tags(resource))
       .map(([key, value]) => `<item><key>${key}</key><value>${value}</value></item>`)
       .join('');
-    return { id, live: live ?? {}, tags };
+    const { changedAt } = await this.world.account.cloud.sizeHistory(resource, { from: 0, to: 0 }, 3600);
+    return { id, live: live ?? {}, tags, sizedAt: changedAt === null ? null : new Date(changedAt).toISOString() };
   }
 
   private async listMetrics(input: { Dimensions: { Value: string }[] }) {

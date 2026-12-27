@@ -2,7 +2,10 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import type { Cloud } from '../core/ports.js';
-import { painter, wantsColour } from '../text/terminal.js';
+import { codeOf, messageOf } from '../core/values.js';
+import { type Paint, painter, wantsColour } from '../text/terminal.js';
+import { COMMANDS, helpFor, overview } from './help.js';
+import type { ScanOptions } from './scan.module.js';
 
 export interface Io {
   env: NodeJS.ProcessEnv;
@@ -11,61 +14,22 @@ export interface Io {
   err: (text: string) => void;
   isTty: boolean;
   columns: number | undefined;
+  /** What to type to run this program again. Default: terratrim */
+  command?: string;
   /** Replaced in tests, so that a scan needs no AWS account. */
   cloud?: Cloud | undefined;
   now?: () => number;
 }
 
-const HELP = `Terratrim finds oversized AWS resources, fixes the Terraform that sized them, and checks that the cut was safe.
-
-Usage
-  terratrim demo              Play the whole workflow on a simulated account. Needs nothing.
-  terratrim scan [options]    Check a local directory once and print what would change.
-  terratrim serve             Run continuously against a GitHub repository.
-  terratrim --help | --version
-
-Run "terratrim <command> --help" for details.
-`;
-
-const COMMAND_HELP: Record<string, string> = {
-  demo: `Usage: terratrim demo
-
-Plays a scan, pull requests, a deployment, a regression and a revert on a virtual clock.
-Everything is simulated: no AWS, GitHub or Terraform is used. Set NO_COLOR=1 for plain text.
-`,
-  scan: `Usage: terratrim scan --state <file> [options]
-
-Reads Terraform from a local directory, state from a file or S3, and metrics from AWS.
-It changes nothing and needs no GitHub access. AWS credentials are found the usual way and only need the
-read permissions in docs/iam-policy.json.
-
-Options
-  --state <location>   Terraform state, a file or s3://bucket/key. Repeat for several.
-  --dir <path>         The repository. Default: the current directory
-  --root <path>        The root module, relative to --dir. Default: .
-  --var-file <path>    Extra .tfvars file, as passed to terraform. Repeat for several.
-  --region <region>    For resources whose state names no region. Default: AWS_REGION, then us-east-1
-  --json               Print the result as JSON
-
-Settings from terratrim.json and TERRATRIM_* variables apply too. Options win over both.
-Exits with 0 when the scan worked, whether or not it found something, 1 when it failed, 2 on wrong usage.
-`,
-  serve: `Usage: terratrim serve
-
-Scans on a schedule, opens pull requests, and watches what was deployed. Settings come from terratrim.json in the
-current directory and TERRATRIM_* variables, which win. Required:
-
-  TERRATRIM_REPO     GitHub repository, as owner/name
-  TERRATRIM_STATE    Terraform state files or s3://bucket/key, separated by commas
-  GITHUB_TOKEN       Or GITHUB_APP_ID, GITHUB_APP_INSTALLATION_ID and GITHUB_APP_PRIVATE_KEY_FILE
-
-It starts as a dry run, which opens nothing. Set TERRATRIM_DRY_RUN=false when you like what you see.
-The status page is on http://127.0.0.1:3000. It has no login
-unless TERRATRIM_API_TOKEN is set, so think before you set TERRATRIM_HOST.
-`,
-};
-
-class UsageError extends Error {}
+/** `command` is the subcommand whose help would have avoided the mistake. */
+class UsageError extends Error {
+  constructor(
+    message: string,
+    readonly command?: string,
+  ) {
+    super(message);
+  }
+}
 
 /** Returns the exit code, or null when the process should keep running. */
 export async function runCli(args: string[], io: Io): Promise<number | null> {
@@ -73,46 +37,108 @@ export async function runCli(args: string[], io: Io): Promise<number | null> {
     return await dispatch(args, io);
   } catch (error) {
     // Messages are written for people. A stack trace would only hide them.
-    io.err(`${error instanceof Error ? error.message : String(error)}\n`);
-    if (error instanceof UsageError) io.err('Run "terratrim --help" for usage.\n');
-    return error instanceof UsageError ? 2 : 1;
+    const message = messageOf(error);
+    io.err(`${message}\n`);
+    // Reading state from S3 is the first thing that needs credentials, and the SDK only names its error.
+    if (message.includes('CredentialsProviderError')) io.err(`${AWS_ADVICE}\n`);
+    if (!(error instanceof UsageError)) return 1;
+    io.err(`Run "${[nameOf(io), error.command, '--help'].filter(Boolean).join(' ')}" for usage.\n`);
+    return 2;
   }
 }
+
+const AWS_ADVICE =
+  'Are AWS credentials available, for example through AWS_PROFILE, with the permissions in docs/iam-policy.json?';
+const nameOf = (io: Io): string => io.command ?? 'terratrim';
 
 async function dispatch(args: string[], io: Io): Promise<number | null> {
   const [command, ...rest] = args;
   if (command === undefined || command === '--help' || command === '-h' || command === 'help') {
-    io.out(HELP);
+    io.out(overview(nameOf(io)));
     return command === undefined ? 2 : 0;
   }
   if (command === '--version' || command === '-v') {
     io.out(`${version()}\n`);
     return 0;
   }
-  const help = Object.hasOwn(COMMAND_HELP, command) ? COMMAND_HELP[command] : undefined;
-  if (help === undefined) throw new UsageError(`Unknown command "${command}"`);
+  const help = helpFor(command, nameOf(io));
+  if (help === null) throw new UsageError(`Unknown command "${command}". There is ${COMMANDS.join(', ')}`);
   if (rest.includes('--help') || rest.includes('-h')) {
     io.out(help);
     return 0;
   }
 
   if (command === 'scan') return scanCommand(rest, io);
-  if (rest.length > 0) throw new UsageError(`"${command}" takes no arguments, got "${rest[0]}"`);
+  if (command === 'explain') return explainCommand(rest, io);
+  if (rest.length > 0) throw new UsageError(`"${command}" takes no arguments, got "${rest[0]}"`, command);
   // Everything below is loaded on demand: help and mistakes should not have to wait for Nest, nor the demo for GitHub.
   if (command === 'demo') {
     const { runDemo } = await import('../sim/demo.js');
-    await runDemo((line) => io.out(`${line}\n`), painter(wantsColour(io.env, io.isTty)));
+    await runDemo((line) => io.out(`${line}\n`), paintFor(io), nameOf(io));
     return 0;
   }
-  const { loadServiceSettings } = await import('../configuration/config.js');
-  const settings = loadServiceSettings(io.env, io.cwd);
-  const { serve } = await import('../app/serve.js');
-  await serve(settings, io.cwd);
+  await serveCommand(io);
   return null;
 }
 
+async function serveCommand(io: Io): Promise<void> {
+  const { loadServiceSettings } = await import('../configuration/config.js');
+  const settings = loadServiceSettings(io.env, io.cwd);
+  const { serve } = await import('../app/serve.js');
+  try {
+    await serve(settings, io.cwd);
+  } catch (error) {
+    const { host, port } = settings.config;
+    if (codeOf(error) === 'EADDRINUSE') {
+      throw new Error(`Port ${port} on ${host} is already in use. Stop what uses it, or set TERRATRIM_PORT`);
+    }
+    if (codeOf(error) === 'EADDRNOTAVAIL') {
+      throw new Error(`${host} is not an address of this machine. Set TERRATRIM_HOST to one that is`);
+    }
+    throw error;
+  }
+}
+
 async function scanCommand(args: string[], io: Io): Promise<number> {
-  const flags = parseScanFlags(args);
+  const { flags, extra } = parseFlags('scan', args);
+  if (extra.length > 0) throw new UsageError(`"scan" takes only options, got "${extra[0]}"`, 'scan');
+  const options = await scanOptions('scan', flags, io);
+  const [{ scan }, { nothingChecked, renderScan }] = await Promise.all([
+    import('./scan.module.js'),
+    import('./scan-report.js'),
+  ]);
+  const report = await scan(options);
+  io.out(flags.json ? json(report) : renderScan(report, paintFor(io), widthFor(io)));
+  if (nothingChecked(report)) {
+    io.err(`Nothing could be checked. ${AWS_ADVICE}\n`);
+    return 1;
+  }
+  if (!flags.json && report.findings.length + report.refusals.length > 0) {
+    io.out(`\nFor the whole story of one resource: ${nameOf(io)} explain <address>, with the same options\n`);
+  }
+  return 0;
+}
+
+async function explainCommand(args: string[], io: Io): Promise<number> {
+  const { flags, extra } = parseFlags('explain', args);
+  const [address, second] = extra;
+  if (address === undefined) throw new UsageError('Say which resource to explain, by its Terraform address', 'explain');
+  if (second !== undefined) throw new UsageError(`"explain" takes one address, got "${second}" too`, 'explain');
+  const options = await scanOptions('explain', flags, io);
+  const [{ explain }, { renderExplanation }] = await Promise.all([
+    import('./scan.module.js'),
+    import('./explanation.js'),
+  ]);
+  const explanation = await explain(options, address);
+  io.out(flags.json ? json(explanation) : renderExplanation(explanation, paintFor(io), widthFor(io)));
+  return explanation.outcome === 'not-checked' ? 1 : 0;
+}
+
+const json = (value: unknown): string => `${JSON.stringify(value, null, 2)}\n`;
+const paintFor = (io: Io): Paint => painter(wantsColour(io.env, io.isTty));
+const widthFor = (io: Io): number => Math.min(Math.max(io.columns ?? 100, 60), 120);
+
+async function scanOptions(command: string, flags: Flags, io: Io): Promise<ScanOptions> {
   const { loadConfig } = await import('../configuration/config.js');
   const config = loadConfig(io.env, io.cwd, {
     ...(flags.state ? { state: flags.state } : {}),
@@ -120,33 +146,25 @@ async function scanCommand(args: string[], io: Io): Promise<number> {
     ...(flags['var-file'] ? { varFiles: flags['var-file'] } : {}),
     ...(flags.region !== undefined ? { region: flags.region } : {}),
   });
-  if (config.state.length === 0) throw new UsageError('Say where the Terraform state is, with --state');
-
-  const [{ scan }, { failedCompletely, renderScan }] = await Promise.all([
-    import('./scan.module.js'),
-    import('./scan-report.js'),
-  ]);
-  const report = await scan({
+  if (config.state.length === 0) {
+    throw new UsageError('Say where the Terraform state is: --state <file> or --state s3://bucket/key', command);
+  }
+  return {
     config,
     dir: resolve(io.cwd, flags.dir ?? '.'),
     cwd: io.cwd,
     cloud: io.cloud,
     clock: io.now ? { now: io.now } : undefined,
-  });
-  if (flags.json) io.out(`${JSON.stringify(report, null, 2)}\n`);
-  else {
-    const width = Math.min(Math.max(io.columns ?? 100, 60), 120);
-    io.out(renderScan(report, painter(wantsColour(io.env, io.isTty)), width));
-  }
-  if (!failedCompletely(report)) return 0;
-  io.err('Nothing could be checked. Are AWS credentials available, with the permissions in docs/iam-policy.json?\n');
-  return 1;
+  };
 }
 
-function parseScanFlags(args: string[]) {
+type Flags = ReturnType<typeof parseFlags>['flags'];
+
+function parseFlags(command: string, args: string[]) {
   try {
-    return parseArgs({
+    const { values, positionals } = parseArgs({
       args,
+      allowPositionals: true,
       options: {
         state: { type: 'string', multiple: true },
         dir: { type: 'string' },
@@ -155,9 +173,11 @@ function parseScanFlags(args: string[]) {
         region: { type: 'string' },
         json: { type: 'boolean' },
       },
-    }).values;
+    });
+    return { flags: values, extra: positionals };
   } catch (error) {
-    throw new UsageError(error instanceof Error ? error.message : String(error));
+    // Node adds advice about positional arguments, which only distracts here.
+    throw new UsageError(messageOf(error).split('. ')[0] ?? '', command);
   }
 }
 

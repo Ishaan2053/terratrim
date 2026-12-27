@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ManagedResource, MetricName, Recommendation, Refusal, Series } from '../../src/core/types.js';
 import { createAnalysis } from '../support/analysis.js';
-import { catalog, GIB, HOUR, hourly, PERIODS, RANGE, resource } from './fixtures.js';
+import { catalog, fine, GIB, HOUR, hourly, PERIODS, RANGE, resource } from './fixtures.js';
 
 const analysis = await createAnalysis(catalog);
 
@@ -16,7 +16,7 @@ const QUIET: Record<ManagedResource['kind'], Loads> = {
     read_latency_seconds: 0.002,
     write_latency_seconds: 0.004,
   },
-  ebs: { volume_iops: 500, volume_throughput_mibps: 20 },
+  ebs: { volume_iops: 500, volume_throughput_mibps: 20, volume_peak_iops: 500, volume_peak_throughput_mibps: 20 },
 };
 
 function result(it: ManagedResource, loads: Loads = {}, tags: Record<string, string> = {}, range = RANGE) {
@@ -123,10 +123,54 @@ describe('ec2', () => {
   });
 
   it('checks peak network against the smaller instance, in bits', () => {
-    const at = (gbps: number) => ({ network_bytes_per_second: (gbps * 1e9) / 8 });
-    expect(result(ec2(), at(6.9)).ok).toBe(true);
-    expect(refused(ec2(), at(7.1)).detail).toContain('network');
+    // Five minutes in the hour, which burst credits cover.
+    const burst = (gbps: number) => ({
+      network_bytes_per_second: fine('network_bytes_per_second', (i) => (i === 6 ? (gbps * 1e9) / 8 : 0)),
+    });
+    expect(result(ec2(), burst(6.2)).ok).toBe(true);
+    expect(refused(ec2(), burst(7.1)).detail).toContain('Peak network');
     expect(refused(ec2(), { network_bytes_per_second: null }).code).toBe('insufficient-data');
+  });
+
+  it('checks sustained network against the baseline and not the burst figure', () => {
+    const steady = (gbps: number) => ({ network_bytes_per_second: (gbps * 1e9) / 8 });
+    // m5.large sustains 0.75 Gbps, of which 70% is 0.525.
+    const r = accepted(ec2(), steady(0.52));
+    expect(r.evidence.at(-1)?.limit).toBe('peak 7 Gbps, busiest hour 0.525 Gbps');
+    expect(r.caveats.join()).toContain('it sustains 0.75 Gbps. The watch cannot see network throttling');
+    expect(refused(ec2(), steady(0.53)).detail).toContain('safely sustain');
+  });
+
+  it('accepts only little traffic when the baseline is not known', () => {
+    const steady = (gbps: number) => ({ network_bytes_per_second: (gbps * 1e9) / 8 });
+    const unknown = ec2({ instance_type: 'm4.xlarge' });
+    const analyse = (gbps: number) =>
+      createAnalysis({
+        ...catalog,
+        ec2: (type) => {
+          const found = catalog.ec2(type);
+          return found && { ...found, networkGbps: { value: 10, burst: true }, networkBaselineGbps: null };
+        },
+      }).then((service) =>
+        service.evaluate({
+          resource: unknown,
+          tags: {},
+          range: RANGE,
+          series: Object.entries({ ...QUIET.ec2, ...steady(gbps) }).map(([name, v]) =>
+            hourly(name as MetricName, v as number),
+          ),
+        }),
+      );
+    return Promise.all([
+      expect(analyse(0.24)).resolves.toMatchObject({ ok: true }),
+      expect(analyse(0.26)).resolves.toMatchObject({ refusal: { code: 'already-right-sized' } }),
+    ]);
+  });
+
+  it('refuses an instance whose status checks were failing before the change', () => {
+    expect(refused(ec2(), { status_check_failed: 1 }).detail).toContain('already failing');
+    const reboot = hourly('status_check_failed', 0, [1, 1]);
+    expect(result(ec2(), { status_check_failed: reboot }).ok).toBe(true);
   });
 
   it('warns about burst bandwidth and unpublished limits', () => {
@@ -155,6 +199,18 @@ describe('ec2', () => {
     expect(refused({ ...ec2(), region: 'xx-1' }).code).toBe('no-saving');
     expect(result(ec2({ tenancy: 'default' })).ok).toBe(true);
   });
+
+  it.each([ec2, rds, (more: Record<string, unknown>) => ebs(100, more)])(
+    'knows only the prices of the region itself, not of its Outposts and Local Zones',
+    (make) => {
+      expect(result(make({ availability_zone: 'us-east-1a' })).ok).toBe(true);
+      expect(result(make({ outpost_arn: '' })).ok).toBe(true);
+      expect(refused(make({ availability_zone: 'us-east-1a', outpost_arn: 'arn:x' })).code).toBe('no-saving');
+      for (const availability_zone of ['us-east-1-bos-1a', 'us-east-1-wl1-bos-wlz-1']) {
+        expect(refused(make({ availability_zone })).code).toBe('no-saving');
+      }
+    },
+  );
 
   it('sets guards above the projection, with a floor and a cap', () => {
     const at = (v: number) =>
@@ -232,12 +288,14 @@ describe('rds', () => {
 });
 
 describe('ebs', () => {
+  const load = (iops: number, mibps: number): Loads => ({
+    volume_iops: iops,
+    volume_throughput_mibps: mibps,
+    volume_peak_iops: iops,
+    volume_peak_throughput_mibps: mibps,
+  });
   const changes = (size: number, iops: number, mibps: number) =>
-    accepted(ebs(size), { volume_iops: iops, volume_throughput_mibps: mibps }).changes.map((c) => [
-      c.attribute,
-      c.from,
-      c.to,
-    ]);
+    accepted(ebs(size), load(iops, mibps)).changes.map((c) => [c.attribute, c.from, c.to]);
   const type = ['type', 'gp2', 'gp3'];
 
   it('states the baseline IOPS, because the provider would otherwise send the gp2 figure from state', () => {
@@ -251,7 +309,7 @@ describe('ebs', () => {
 
   it('provisions observed peaks with headroom', () => {
     expect(changes(4000, 5000, 150)).toEqual([type, ['iops', null, 6000], ['throughput', null, 180]]);
-    const r = accepted(ebs(4000), { volume_iops: 5000, volume_throughput_mibps: 150 });
+    const r = accepted(ebs(4000), load(5000, 150));
     expect(r.monthlySavingUsd).toBe(80 - 15 - 2.2);
   });
 
@@ -271,6 +329,29 @@ describe('ebs', () => {
     // Break-even is not a saving: 250 GiB saves exactly $5.
     expect(refused(ebs(250), { volume_throughput_mibps: 230 }).code).toBe('no-saving');
     expect(result(ebs(251), { volume_throughput_mibps: 230 }).ok).toBe(true);
+  });
+
+  it('provisions for the busiest minute, not the average that hides it', () => {
+    // 9000 IOPS for one minute in five.
+    const minutes = { volume_iops: 1800, volume_peak_iops: 9000 };
+    expect(accepted(ebs(3000), minutes).changes[1]?.to).toBe(9000);
+  });
+
+  it('keeps the IOPS of gp2 when the busiest minute is not known', () => {
+    const r = accepted(ebs(3000), { volume_iops: 1800, volume_peak_iops: null, volume_peak_throughput_mibps: null });
+    expect(r.changes[1]?.to).toBe(9000);
+    expect(r.caveats.join()).toContain('no figures per minute');
+    expect(threshold(r, 'volume_throughput_mibps')).toBe(118.75);
+  });
+
+  it('does not take better performance than gp2 had for harm', () => {
+    // At 300 IOPS the volume was held at its gp2 baseline.
+    const small = accepted(ebs(100), load(300, 20)).guards.find((g) => g.metric === 'volume_iops');
+    expect(small).toMatchObject({ breachWhen: 'below', threshold: 0, required: true });
+    // Here gp2 could do 9000, and gp3 gets only 3000.
+    expect(threshold(accepted(ebs(3000), load(1000, 20)), 'volume_peak_iops')).toBe(2850);
+    expect(threshold(accepted(ebs(3000), load(1000, 20)), 'volume_peak_throughput_mibps')).toBe(118.75);
+    expect(threshold(accepted(ebs(4000), load(1000, 250)), 'volume_throughput_mibps')).toBe(0);
   });
 
   it('refuses other types, unknown sizes, missing prices and Outposts', () => {

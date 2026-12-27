@@ -1,8 +1,11 @@
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { type AddressInfo, createServer } from 'node:net';
+import { join, resolve } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { type Io, runCli } from '../../src/cli/cli.js';
+import { commandName } from '../../src/cli/command-name.js';
 import type { ScanReport } from '../../src/cli/scan-report.js';
 import type { Cloud } from '../../src/core/ports.js';
 import { loadShop, SHOP_DIR, SimWorld } from '../../src/sim/world.js';
@@ -45,7 +48,7 @@ describe('commands', () => {
   it('explains itself', async () => {
     expect(await run(['--help'])).toMatchObject({ code: 0, out: expect.stringContaining('terratrim demo') });
     expect(await run(['--version'])).toMatchObject({ code: 0, out: '0.1.0\n' });
-    for (const command of ['demo', 'scan', 'serve']) {
+    for (const command of ['demo', 'scan', 'explain', 'serve']) {
       expect(await run([command, '--help'])).toMatchObject({ code: 0, out: expect.stringContaining('Usage:') });
     }
   });
@@ -56,6 +59,46 @@ describe('commands', () => {
       expect((await run(args)).code).toBe(2);
     },
   );
+
+  it('names the command that was really typed, and the help of the right subcommand', async () => {
+    const command = 'node dist/main.js';
+    expect((await run(['--help'], { command })).out).toContain('node dist/main.js scan');
+    expect((await run(['scan', '--help'], { command })).out).toContain('Usage: node dist/main.js scan');
+    const { err } = await run(['scan', '--nope'], { command });
+    expect(err).toBe('Unknown option \'--nope\'\nRun "node dist/main.js scan --help" for usage.\n');
+    expect((await run(['scna'])).err).toContain('demo, scan, explain, serve');
+  });
+
+  it('knows how it was started', () => {
+    const cwd = resolve('/work/terratrim');
+    expect(commandName(join(cwd, 'dist/main.js'), cwd)).toBe('node dist/main.js');
+    expect(commandName(join(cwd, 'dist/main.js'), resolve('/work/infra'))).toBe('node ../terratrim/dist/main.js');
+    expect(commandName(resolve('/my tools/dist/main.js'), resolve('/'))).toBe('node "my tools/dist/main.js"');
+    expect(commandName(resolve('/usr/local/bin/terratrim'), cwd)).toBe('terratrim');
+    expect(commandName(resolve('/npm/node_modules/terratrim/dist/main.js'), cwd)).toBe('terratrim');
+  });
+
+  it('says what to do when the port is taken', { timeout: 30_000 }, async () => {
+    const other = createServer().listen(0, '127.0.0.1');
+    await once(other, 'listening');
+    const { port } = other.address() as AddressInfo;
+    vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    const env = {
+      GITHUB_TOKEN: 'unused',
+      TERRATRIM_REPO: 'acme/infra',
+      TERRATRIM_STATE: 'missing.tfstate',
+      TERRATRIM_DATABASE: ':memory:',
+      // Nothing listens on the port of the "discard" service, so no request can leave the machine.
+      TERRATRIM_GITHUB_URL: 'http://127.0.0.1:9',
+      TERRATRIM_PORT: String(port),
+    };
+    const { code, err } = await run(['serve'], { env });
+    vi.restoreAllMocks();
+    other.close();
+    expect(code).toBe(1);
+    expect(err).toMatch(new RegExp(`Port ${port} on 127\\.0\\.0\\.1 is already in use.*TERRATRIM_PORT`));
+  });
 
   it('lists what serve is missing instead of starting', async () => {
     const { code, err } = await run(['serve']);
@@ -108,11 +151,36 @@ describe('scan', { timeout: 30_000 }, () => {
     expect(all.err).toContain('AWS credentials');
   });
 
+  it.each([
+    [['--root', 'nope'], /No Terraform files in nope.*--root/],
+    [['--dir', '../../docs'], /No Terraform files in \.\. Check --root/],
+    [['--var-file', 'nope.tfvars'], /Var file nope\.tfvars was not found.*--var-file/],
+  ])('fails on a wrong %j instead of finding no savings', async (flags, message) => {
+    const { code, out, err } = await run([...SCAN, ...flags]);
+    expect({ code, out }).toEqual({ code: 1, out: '' });
+    expect(err).toMatch(message);
+  });
+
   it('reports an unreadable state without a stack trace', async () => {
     const { code, err } = await run(['scan', '--state', 'missing.tfstate']);
     expect(code).toBe(1);
     expect(err).toMatch(/^Cannot read Terraform state .*missing\.tfstate: ENOENT\n$/);
   });
+});
+
+it('says what is missing when state is in S3 and there are no credentials', async () => {
+  // Every source that the SDK would try on a real machine leads nowhere.
+  for (const name of ['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN', 'AWS_PROFILE']) {
+    vi.stubEnv(name, undefined);
+  }
+  vi.stubEnv('AWS_SHARED_CREDENTIALS_FILE', join(root, 'missing'));
+  vi.stubEnv('AWS_CONFIG_FILE', join(root, 'missing'));
+  vi.stubEnv('AWS_EC2_METADATA_DISABLED', 'true');
+  vi.stubEnv('AWS_ENDPOINT_URL', 'http://127.0.0.1:9');
+  const { code, err } = await run(['scan', '--state', 's3://bucket/key']);
+  vi.unstubAllEnvs();
+  expect(code).toBe(1);
+  expect(err).toMatch(/CredentialsProviderError\nAre AWS credentials available/);
 });
 
 describe('over the AWS wire formats', { timeout: 60_000 }, () => {
@@ -152,6 +220,7 @@ describe('over the AWS wire formats', { timeout: 60_000 }, () => {
     check(out);
     expect([...aws.calls].sort()).toEqual([
       'DescribeDBInstances',
+      'DescribeEvents',
       'DescribeInstances',
       'DescribeVolumes',
       'GetMetricData',

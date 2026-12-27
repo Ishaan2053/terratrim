@@ -92,6 +92,52 @@ describe('judge', () => {
     expect(at(2 * SOAK)).toBe('inconclusive');
   });
 
+  describe('with an hour-long hole or more', () => {
+    const DAY = 24 * 60 * MIN;
+    const soak = { soakMs: 7 * DAY, deadlineMs: 14 * DAY };
+    /** Data for the whole watch, apart from `hours` that begin after two days, or at the start. */
+    const holed = (hours: number, after = 2 * DAY) =>
+      values(steady((14 * DAY) / PERIOD)).filter(
+        ({ t }) => t < SETTLED + after || t >= SETTLED + after + hours * 60 * MIN,
+      );
+    const at = (points: DataPoint[], days: number) =>
+      judge({
+        guards: [cpu],
+        series: [series(points.filter(({ t }) => t + PERIOD <= DEPLOYED + days * DAY))],
+        deployedAt: DEPLOYED,
+        now: DEPLOYED + days * DAY,
+        ...soak,
+      });
+
+    it('looks past an hour, which a restart can take', () => {
+      expect(at(holed(1), 7).verdict).toBe('healthy');
+    });
+
+    it('starts the watch again after a longer one, and says which data was missing', () => {
+      const waiting = at(holed(30), 7);
+      expect(waiting.verdict).toBe('waiting');
+      expect(waiting.reason).toContain('cpu_percent was missing for 30 hours until');
+      expect(at(holed(30), 10).verdict).toBe('waiting');
+      expect(at(holed(30), 10.5).verdict).toBe('healthy');
+    });
+
+    it('counts a hole at the start', () => {
+      expect(at(holed(30, 0), 7).verdict).toBe('waiting');
+      expect(at(holed(30, 0), 8.5).verdict).toBe('healthy');
+    });
+
+    it('is inconclusive when no whole watch fits before the deadline', () => {
+      expect(at(holed(30, 7 * DAY - 60 * MIN), 14).verdict).toBe('inconclusive');
+    });
+  });
+
+  it('needs 95% of the data, not counting what may still be on its way', () => {
+    const missing = (count: number) => values(steady(FULL).map((v, i) => (i % 9 === 1 && i / 9 < count ? null : v)));
+    expect(run(missing(2))).toBe('healthy');
+    expect(run(missing(3))).toBe('waiting');
+    expect(run(values(steady(FULL - 3)))).toBe('healthy');
+  });
+
   it('needs data for every required guard but not for optional ones', () => {
     const latency: Guard = { ...cpu, metric: 'read_latency_seconds', threshold: 1 };
     const points = values(steady(FULL));

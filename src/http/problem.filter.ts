@@ -1,5 +1,12 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { type ArgumentsHost, Catch, type ExceptionFilter, Inject, Logger } from '@nestjs/common';
+import {
+  type ArgumentsHost,
+  Catch,
+  type ExceptionFilter,
+  Inject,
+  Logger,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { HttpAdapterHost } from '@nestjs/core';
 import { toProblem } from './problem.js';
 import { pathOf, REQUEST_ID } from './request-log.js';
@@ -17,7 +24,7 @@ export class ProblemFilter implements ExceptionFilter {
     const response = http.getResponse<ServerResponse>();
     const requestId = String(response.getHeader(REQUEST_ID) ?? '');
     const problem = toProblem(error, pathOf(httpAdapter.getRequestUrl(http.getRequest<IncomingMessage>())), requestId);
-    if (problem.status >= 500) {
+    if (problem.status >= 500 && !(error instanceof ServiceUnavailableException)) {
       this.logger.error(`Request ${requestId} failed`, error instanceof Error ? error.stack : String(error));
     }
     if (response.headersSent) {

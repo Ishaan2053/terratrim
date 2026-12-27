@@ -1,6 +1,7 @@
 import { request } from 'node:http';
 import { type INestApplication, Logger } from '@nestjs/common';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { HOUR_MS } from '../../src/core/time.js';
 import type { Change } from '../../src/core/types.js';
 import { SqliteChangeStore } from '../../src/persistence/sqlite-change-store.js';
 import { loadShop, SimWorld } from '../../src/sim/world.js';
@@ -256,6 +257,23 @@ describe('the API token', () => {
     await vi.waitFor(() => expect(scans).toBe(2));
   });
 
+  it('does not promise a scan while the process stops', async () => {
+    let finish = () => {};
+    const running = new Promise<void>((done) => {
+      finish = done;
+    });
+    const get = await start({ apiToken: TOKEN, jobs: { ...IDLE, scan: () => running } });
+    const closing = app!.close();
+    await vi.waitFor(async () => {
+      const response = await get('/scans', { method: 'POST', ...bearer(TOKEN) });
+      expect(response.status).toBe(503);
+      expect(response.headers.get('content-type')).toContain('application/problem+json');
+      expect(await response.json()).toMatchObject({ status: 503, detail: expect.stringContaining('shutting down') });
+    });
+    finish();
+    await closing;
+  });
+
   it('is what enables scans', async () => {
     const get = await start();
     expect((await get('/scans', { method: 'POST' })).status).toBe(404);
@@ -292,8 +310,9 @@ describe('the documentation', () => {
     expect(document).toMatchObject({
       security: [{ bearer: [] }],
       paths: { '/scans': { post: { responses: { 202: {} } } }, '/healthz': { get: { security: [] } } },
-      components: { securitySchemes: { bearer: { scheme: 'bearer' } } },
+      components: { securitySchemes: { bearer: { scheme: 'bearer', bearerFormat: 'opaque' } } },
     });
+    expect(JSON.stringify(document.components.securitySchemes)).toMatch(/TERRATRIM_API_TOKEN.*Basic/);
     expect(JSON.stringify(document)).not.toContain(TOKEN);
   });
 
@@ -305,7 +324,63 @@ describe('the documentation', () => {
   });
 });
 
+it('is not ready when the settings name a root module that does not exist', async () => {
+  const world = new SimWorld(shop);
+  const metrics = vi.fn(world.account.cloud.metrics);
+  const cloud = { ...world.account.cloud, metrics };
+  const started = await startHttpApp({ world, store, cloud, config: { rootDir: 'nope' } });
+  const { get } = started;
+  app = started.app;
+  await vi.waitFor(async () => {
+    const response = await get('/readyz');
+    expect(response.status).toBe(503);
+    expect(await response.text()).toContain('The latest scan failed');
+  });
+  expect(await (await get('/metrics')).text()).toContain('terratrim_job_runs_total{job="scan",result="failure"} 1\n');
+  // Reading them takes the longest, and nothing could be planned with them.
+  expect(metrics).not.toHaveBeenCalled();
+});
+
+it('is not ready while a job hangs, whatever the last scan said', async () => {
+  const world = new SimWorld(shop);
+  let finish = () => {};
+  const hanging = () =>
+    new Promise<void>((done) => {
+      finish = done;
+    });
+  const get = await start({ world, jobs: { ...IDLE, advance: hanging } });
+  const ready = async () => (await get('/readyz')).status;
+  await vi.waitFor(async () => expect(await ready()).toBe(200));
+
+  world.clock.advance(HOUR_MS);
+  const response = await get('/readyz');
+  expect(response.status).toBe(503);
+  expect(await response.text()).toContain('advance has been running for more than an hour');
+  finish();
+  await vi.waitFor(async () => expect(await ready()).toBe(200));
+});
+
+describe('GET /metrics', () => {
+  it('counts changes that failed in runs that carried on with the others', async () => {
+    const get = await start({ jobs: { ...IDLE, advance: async () => ({ checked: 3, failed: 2 }) } });
+    await vi.waitFor(async () => {
+      const text = await (await get('/metrics')).text();
+      expect(text).toContain('terratrim_job_runs_total{job="advance",result="success"} 1\n');
+      expect(text).toContain('terratrim_job_failed_items_total{job="advance"} 2\n');
+    });
+  });
+});
+
 describe('the status page', () => {
+  it('says why it is empty', async () => {
+    const get = await start({ config: { dryRun: true } });
+    await vi.waitFor(async () => expect(await (await get('/')).text()).toContain('found nothing to judge'));
+    store.saveRefusals([{ address: 'aws_instance.b', code: 'drift', detail: 'Source and state disagree' }], 1);
+    const html = await (await get('/')).text();
+    expect(html).toContain('for the reasons below');
+    expect(html).toContain('TERRATRIM_DRY_RUN=false');
+  });
+
   it('puts what needs a person first, and can stop reloading', async () => {
     store.insert(change('fine', { state: 'verified' }));
     store.insert(change('broken', { state: 'regressed' }));

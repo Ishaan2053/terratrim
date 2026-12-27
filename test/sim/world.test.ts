@@ -81,9 +81,10 @@ describe('the pretend account', () => {
     expect(series.map(({ metric, points }) => [metric, points.map(({ t }) => t)])).toEqual([
       ['cpu_percent', [now - HOUR_MS]],
     ]);
-    expect(Object.keys(cloud).sort()).toEqual(['liveAttributes', 'metrics', 'tags']);
+    expect(Object.keys(cloud).sort()).toEqual(['liveAttributes', 'metrics', 'sizeHistory', 'tags']);
     expect(Object.keys(world.repo.forge).sort()).toEqual([
       'ensurePullRequest',
+      'findPullRequest',
       'getPullRequest',
       'headCommit',
       'readFiles',

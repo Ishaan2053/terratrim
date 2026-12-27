@@ -1,4 +1,4 @@
-import { MINUTE_MS } from '../core/time.js';
+import { HOUR_MS, MINUTE_MS } from '../core/time.js';
 import type { DataPoint, Guard, Series } from '../core/types.js';
 
 export interface JudgeInput {
@@ -19,8 +19,10 @@ export interface Judgement {
 const SETTLE_MS = 15 * MINUTE_MS;
 /** A shortened watch must not spend most of its time settling. */
 const MAX_SETTLE_SHARE = 0.25;
-/** Lower than the baseline's coverage, because the newest datapoints can still be on their way from CloudWatch. */
-const MIN_COVERAGE = 0.8;
+/** Counted up to the newest datapoint, because later ones can still be on their way from CloudWatch. */
+const MIN_COVERAGE = 0.95;
+/** Room for a restart. For as long as a longer gap lasted nobody knows how the resource was, so the watch begins again. */
+const MAX_GAP_MS = HOUR_MS;
 /** Data that stopped arriving may mean the resource died, so older coverage does not count as healthy. */
 const FRESH_PERIODS = 3;
 const MIN_FRESH_MS = 15 * MINUTE_MS;
@@ -46,7 +48,7 @@ export function judge(input: JudgeInput): Judgement {
     }
   }
 
-  const blocker = findBlocker(checks, now - deployedAt, soakMs);
+  const blocker = findBlocker(checks, deployedAt, now, soakMs);
   if (blocker === null) {
     return { verdict: 'healthy', reason: 'Every required metric stayed within its limit for the whole watch period' };
   }
@@ -56,9 +58,16 @@ export function judge(input: JudgeInput): Judgement {
 interface Check {
   guard: Guard;
   problem: string | null;
+  /** The last one that was too long to look past. */
+  gap: Gap | null;
   longestBreach: number;
   endsInBreach: boolean;
   worst: number;
+}
+
+interface Gap {
+  lengthMs: number;
+  end: number;
 }
 
 function check(guard: Guard, allSeries: Series[], start: number, now: number): Check {
@@ -83,9 +92,11 @@ function check(guard: Guard, allSeries: Series[], start: number, now: number): C
     previous = point;
   }
 
+  const gap = lastLongGap(points, periodMs, start);
   return {
     guard,
-    problem: dataProblem(guard, points, periodMs, start, now),
+    problem: dataProblem(guard, points, periodMs, gap?.end ?? start, now),
+    gap,
     longestBreach,
     endsInBreach: run > 0,
     worst,
@@ -95,20 +106,38 @@ function check(guard: Guard, allSeries: Series[], start: number, now: number): C
 function dataProblem(guard: Guard, points: DataPoint[], periodMs: number, start: number, now: number): string | null {
   const last = points.at(-1);
   if (!last) return `No ${guard.metric} data since deployment`;
-  const needed = Math.max(guard.sustainedPoints, Math.ceil(Math.floor((now - start) / periodMs) * MIN_COVERAGE));
-  if (points.length < needed) return `Only ${points.length} of ${needed} needed ${guard.metric} datapoints`;
+  const count = points.filter(({ t }) => t >= start).length;
+  const possible = Math.floor((last.t + periodMs - start) / periodMs);
+  const needed = Math.max(guard.sustainedPoints, Math.ceil(possible * MIN_COVERAGE));
+  if (count < needed) return `Only ${count} of ${needed} needed ${guard.metric} datapoints`;
   if (now - (last.t + periodMs) > Math.max(FRESH_PERIODS * periodMs, MIN_FRESH_MS)) {
     return `${guard.metric} data stopped arriving`;
   }
   return null;
 }
 
-function findBlocker(checks: Check[], age: number, soakMs: number): string | null {
+function lastLongGap(points: DataPoint[], periodMs: number, start: number): Gap | null {
+  let found: Gap | null = null;
+  let covered = start;
+  for (const { t } of points) {
+    if (t - covered > MAX_GAP_MS) found = { lengthMs: t - covered, end: t };
+    covered = t + periodMs;
+  }
+  return found;
+}
+
+function findBlocker(checks: Check[], deployedAt: number, now: number, soakMs: number): string | null {
   const required = checks.filter((c) => c.guard.required);
   if (required.length === 0) return 'No required metric to verify the change with';
   const problem = required.find((c) => c.problem !== null)?.problem;
   if (problem) return problem;
-  if (age < soakMs) return 'The watch period has not finished';
+  const interrupted = required.find(({ gap }) => gap && now - gap.end < soakMs);
+  if (interrupted?.gap) {
+    const { lengthMs, end } = interrupted.gap;
+    const hours = format(lengthMs / HOUR_MS);
+    return `${interrupted.guard.metric} was missing for ${hours} hours until ${new Date(end).toISOString()}, so the watch began again`;
+  }
+  if (now - deployedAt < soakMs) return 'The watch period has not finished';
   const pending = checks.find((c) => c.endsInBreach);
   return pending ? `${pending.guard.metric} is past its limit, but not yet for long enough to call` : null;
 }

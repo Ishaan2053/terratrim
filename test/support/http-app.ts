@@ -3,6 +3,7 @@ import type { AddressInfo } from 'node:net';
 import { Test } from '@nestjs/testing';
 import { AppModule } from '../../src/app/app.module.js';
 import { ChangeWorkflow } from '../../src/changes/change-workflow.js';
+import type { RunSummary } from '../../src/changes/run-summary.js';
 import { ScanService } from '../../src/changes/scan.service.js';
 import { loadConfig, type ServiceConfig } from '../../src/configuration/config.js';
 import { CHANGE_STORE, CLOCK, CLOUD, type Cloud, FORGE, STATE_SOURCE } from '../../src/core/ports.js';
@@ -10,13 +11,21 @@ import { configureHttp, HTTP_OPTIONS } from '../../src/http/configure-http.js';
 import type { SqliteChangeStore } from '../../src/persistence/sqlite-change-store.js';
 import type { SimWorld } from '../../src/sim/world.js';
 
+/** A job that returns nothing had nothing to do. */
+// biome-ignore lint/suspicious/noConfusingVoidType: most tests script jobs with functions that return nothing
+type Work = () => Promise<RunSummary | null | void>;
+const summarised = (work: Work) => async () => {
+  const summary = await work();
+  return typeof summary === 'object' ? summary : { checked: 0, failed: 0 };
+};
+
 export interface HttpAppOptions {
   world: SimWorld;
   store: SqliteChangeStore;
   cloud?: Cloud;
   config?: Record<string, unknown>;
   apiToken?: string;
-  jobs?: Pick<ScanService, 'scan'> & Pick<ChangeWorkflow, 'advance'>;
+  jobs?: { scan: Work; advance: Work };
 }
 
 /** For tests in which the workflow has nothing to say. */
@@ -55,9 +64,9 @@ export async function startHttpApp({ world, store, ...options }: HttpAppOptions)
     const { scan, advance } = options.jobs;
     builder = builder
       .overrideProvider(ScanService)
-      .useValue({ scan })
+      .useValue({ scan: summarised(scan) })
       .overrideProvider(ChangeWorkflow)
-      .useValue({ advance });
+      .useValue({ advance: summarised(advance) });
   }
   const app = (await builder.compile()).createNestApplication({ ...HTTP_OPTIONS, logger: false });
   configureHttp(app);

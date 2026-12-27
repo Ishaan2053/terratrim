@@ -1,8 +1,9 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { HealthIndicatorService } from '@nestjs/terminus';
-import { CHANGE_STORE, type ChangeStore } from '../../core/ports.js';
+import { CHANGE_STORE, type ChangeStore, CLOCK, type Clock } from '../../core/ports.js';
+import { HOUR_MS } from '../../core/time.js';
 import { messageOf } from '../../core/values.js';
-import { JobsService } from '../../jobs/jobs.service.js';
+import { JOBS, JobsService } from '../../jobs/jobs.service.js';
 
 /** Anyone may ask for these, so causes go to the log and not into the answer. */
 @Injectable()
@@ -38,5 +39,25 @@ export class ScanHealthIndicator {
     const { lastOk } = this.jobs.status('scan');
     if (lastOk === null) return indicator.down('The first scan has not finished');
     return lastOk ? indicator.up() : indicator.down('The latest scan failed, see the log');
+  }
+}
+
+/** Leaves plenty of room: a scan makes a handful of short requests per resource, for eight resources at a time. */
+const MAX_RUN_MS = HOUR_MS;
+
+/** Jobs run one at a time, so one that hangs stops every watch while the last scan still counts as a success. */
+@Injectable()
+export class JobsHealthIndicator {
+  constructor(
+    @Inject(HealthIndicatorService) private readonly indicators: HealthIndicatorService,
+    @Inject(JobsService) private readonly jobs: JobsService,
+    @Inject(CLOCK) private readonly clock: Clock,
+  ) {}
+
+  isHealthy(key: string) {
+    const indicator = this.indicators.check(key);
+    const now = this.clock.now();
+    const hanging = JOBS.find((job) => now - (this.jobs.status(job).runningSince ?? now) >= MAX_RUN_MS);
+    return hanging ? indicator.down(`${hanging} has been running for more than an hour`) : indicator.up();
   }
 }

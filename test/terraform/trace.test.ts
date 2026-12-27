@@ -1,56 +1,8 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import type { AttributeChange, ManagedResource, Recommendation } from '../../src/core/types.js';
-import { applyEdits, planRevert } from '../../src/terraform/edit.js';
-import { planEdits } from '../../src/terraform/trace.js';
-
-const BIG = 'm5.xlarge';
-const SMALL = 'm5.large';
-const resize: AttributeChange[] = [{ attribute: 'instance_type', from: BIG, to: SMALL }];
-const KINDS = { aws_instance: 'ec2', aws_db_instance: 'rds', aws_ebs_volume: 'ebs' } as const;
-
-function resource(address: string, attributes: Record<string, unknown> = { instance_type: BIG }): ManagedResource {
-  const parts = address.replace(/\[[^\]]*\]/g, '').split('.');
-  const name = parts.pop() ?? '';
-  const type = parts.pop() as keyof typeof KINDS;
-  const modulePath = parts.filter((_, i) => i % 2 === 1);
-  return { address, modulePath, type, name, kind: KINDS[type], id: `id:${address}`, region: 'us-east-1', attributes };
-}
-
-const recommend = (r: ManagedResource, changes = resize): Recommendation => ({
-  resource: r,
-  changes,
-  monthlySavingUsd: 1,
-  evidence: [],
-  caveats: [],
-  guards: [],
-});
-
-interface Options {
-  change?: string[] | Recommendation[];
-  others?: ManagedResource[];
-  rootDir?: string;
-  varFiles?: string[];
-}
-
-function run(source: string | Record<string, string>, options: Options = {}) {
-  const files = new Map(Object.entries(typeof source === 'string' ? { 'main.tf': source } : source));
-  const recommendations = (options.change ?? ['aws_instance.web']).map((c) =>
-    typeof c === 'string' ? recommend(resource(c)) : c,
-  );
-  const resources = [...recommendations.map((r) => r.resource), ...(options.others ?? [])];
-  const { rootDir = '.', varFiles = [] } = options;
-  const out = planEdits({ files, rootDir, varFiles, resources, recommendations });
-  return { ...out, after: out.plans.map((p) => Object.fromEntries(applyEdits(files, p.plan.edits))) };
-}
-
-const codes = (out: ReturnType<typeof run>) => out.refusals.map((r) => r.code);
-const web = (value: string, extra = '') =>
-  `resource "aws_instance" "web" {\n  ami = "x"\n  instance_type = ${value}\n${extra}}\n`;
-const variable = (value?: string, name = 'size') =>
-  `variable "${name}" {\n${value === undefined ? '' : `  default = ${value}\n`}}\n`;
-const big = `"${BIG}"`;
-const small = `"${SMALL}"`;
+import type { AttributeChange } from '../../src/core/types.js';
+import { planRevert } from '../../src/terraform/edit.js';
+import { BIG, big, codes, recommend, resource, run, SMALL, small, variable, web } from './planning.js';
 
 describe('following a value to its source', () => {
   it('edits a literal and nothing else', () => {
@@ -115,7 +67,7 @@ describe('following a value to its source', () => {
     expect(run(files).after).toEqual([{ 'b.auto.tfvars': `size = ${small}\n` }]);
     const env = { ...files, 'b.auto.tfvars': 'size = "e"\n', 'env/prod.tfvars': `size = ${big}\n` };
     expect(run(env, { varFiles: ['env/prod.tfvars'] }).after).toEqual([{ 'env/prod.tfvars': `size = ${small}\n` }]);
-    expect(codes(run(env, { varFiles: ['env/none.tfvars'] }))).toEqual(['untraceable-expression']);
+    expect(() => run(env, { varFiles: ['env/none.tfvars'] })).toThrow('Var file env/none.tfvars was not found');
     expect(codes(run({ ...env, 'z.auto.tfvars.json': '{"size":"x"}' }))).toEqual(['untraceable-expression']);
   });
 

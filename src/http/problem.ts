@@ -1,5 +1,5 @@
 import { STATUS_CODES } from 'node:http';
-import { HttpException } from '@nestjs/common';
+import { HttpException, ServiceUnavailableException } from '@nestjs/common';
 import { z } from 'zod';
 
 const fieldErrorsSchema = z.array(z.object({ path: z.string(), message: z.string() }));
@@ -16,7 +16,10 @@ export const problemSchema = z.object({
 });
 export type Problem = z.output<typeof problemSchema>;
 
-/** Only what we, Nest or Express said about a request that was wrong gets out. Everything else is a bare 500. */
+/**
+ * Only what we, Nest or Express said about a request that was wrong gets out, or that we cannot take it now. Everything
+ * else is a bare 500.
+ */
 export function toProblem(error: unknown, instance: string, requestId: string): Problem {
   const status = statusOf(error);
   const problem: Problem = {
@@ -26,7 +29,8 @@ export function toProblem(error: unknown, instance: string, requestId: string): 
     instance,
     requestId,
   };
-  if (status >= 500 || !(error instanceof HttpException)) return problem;
+  const ours = error instanceof HttpException && (status < 500 || error instanceof ServiceUnavailableException);
+  if (!ours) return problem;
   problem.detail = error.message;
   const body = error.getResponse();
   const errors = fieldErrorsSchema.safeParse(typeof body === 'object' && 'errors' in body ? body.errors : undefined);

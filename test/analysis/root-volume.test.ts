@@ -26,7 +26,12 @@ const evaluate = (it: ManagedResource, iops = 500) =>
     resource: it,
     tags: {},
     range: RANGE,
-    series: [hourly('volume_iops', iops), hourly('volume_throughput_mibps', 20)],
+    series: [
+      hourly('volume_iops', iops),
+      hourly('volume_throughput_mibps', 20),
+      hourly('volume_peak_iops', iops),
+      hourly('volume_peak_throughput_mibps', 20),
+    ],
   });
 
 it('follows the tags of the instance', () => {
@@ -71,6 +76,7 @@ it('goes through the whole workflow, from the scan to a verified change', async 
   const volume = { type: 'gp2', iops: 1200, throughput: 0 };
   const cloud: Cloud = {
     tags: async () => ({}),
+    sizeHistory: async (_, { from }) => ({ changedAt: null, knownFrom: from }),
     liveAttributes: async ({ id }) => (id === 'vol-1' ? { ...volume } : { instance_type: 'm6i.large' }),
     metrics: async ({ id }, names, { from, to }) => {
       if (id !== 'vol-1') return [];

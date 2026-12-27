@@ -54,6 +54,11 @@ export class PullRequestService {
     }
   }
 
+  /** What an earlier attempt opened without being able to record it. Branches given up before are known to have none. */
+  findAttempted(change: Change): Promise<PullRequest | null> {
+    return this.forge.findPullRequest(this.branchFor(change));
+  }
+
   /** The branch that the current attempt uses, or would use. */
   branchFor(change: Change): string {
     return branchName(change, this.store.abandonedBranches(change.id));

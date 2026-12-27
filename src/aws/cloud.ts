@@ -12,9 +12,17 @@ import {
   type Instance,
   type Volume,
 } from '@aws-sdk/client-ec2';
-import { type DBInstance, DescribeDBInstancesCommand, RDSClient } from '@aws-sdk/client-rds';
-import type { Cloud } from '../core/ports.js';
+import {
+  type DBInstance,
+  DescribeDBInstancesCommand,
+  DescribeEventsCommand,
+  type Event,
+  RDSClient,
+} from '@aws-sdk/client-rds';
+import type { Cloud, SizeHistory } from '../core/ports.js';
+import { DAY_MS, MINUTE_MS } from '../core/time.js';
 import type { DataPoint, ManagedResource, MetricName, ResourceKind, Series, TimeRange } from '../core/types.js';
+import { clientOptions } from './client-options.js';
 
 export interface AwsClientFactories {
   cloudwatch(region: string): CloudWatchClient;
@@ -24,10 +32,16 @@ export interface AwsClientFactories {
 
 type Stat = 'Maximum' | 'Minimum' | 'Sum';
 type MetricSpec =
-  | { from: 'metric'; name: string; stat: Stat }
-  /** Adds an in/out or read/write pair; `math` turns `a` and `b` into the final unit. */
+  | { from: 'metric'; name: string; stat: Stat; math?: (a: string) => string }
+  /** Adds an in/out or read/write pair. In both, `math` turns `a` and `b` into the final unit. */
   | { from: 'pair'; names: [string, string]; stat: Stat; math: (a: string, b: string) => string }
-  | { from: 'agent'; names: readonly string[] };
+  | { from: 'agent'; name: string };
+
+interface AgentMetric {
+  Namespace: string;
+  MetricName: string;
+  Dimensions: Dimension[];
+}
 
 /** Queries that must travel in one request, because an expression can only refer to ids beside it. */
 interface QueryGroup {
@@ -37,6 +51,9 @@ interface QueryGroup {
 }
 
 const MAX_QUERIES = 500;
+/** RDS keeps events for 14 days, and CloudWatch lists only metrics that had data in the last two weeks. */
+const MEMORY_OF_AWS_MS = 14 * DAY_MS;
+const CLASS_CHANGE = /applying modification to .*instance class/i;
 const NAMESPACE: Record<ResourceKind, string> = { ec2: 'AWS/EC2', rds: 'AWS/RDS', ebs: 'AWS/EBS' };
 
 // Counters only have a meaningful Sum, so these rates are averages over the period, not its worst moment. They
@@ -46,8 +63,9 @@ const perSecond = (a: string, b: string): string => `(${a}+${b})/PERIOD(${a})`;
 const METRIC_SPECS: Record<ResourceKind, Partial<Record<MetricName, MetricSpec>>> = {
   ec2: {
     cpu_percent: { from: 'metric', name: 'CPUUtilization', stat: 'Maximum' },
-    // Linux and Windows agents publish different names.
-    memory_used_percent: { from: 'agent', names: ['mem_used_percent', 'Memory % Committed Bytes In Use'] },
+    // Linux only. The Windows counter "% Committed Bytes In Use" is a share of RAM and page file together, so it says
+    // nothing about how much RAM is needed.
+    memory_used_percent: { from: 'agent', name: 'mem_used_percent' },
     network_bytes_per_second: { from: 'pair', names: ['NetworkIn', 'NetworkOut'], stat: 'Sum', math: perSecond },
     status_check_failed: { from: 'metric', name: 'StatusCheckFailed', stat: 'Maximum' },
   },
@@ -73,6 +91,14 @@ const METRIC_SPECS: Record<ResourceKind, Partial<Record<MetricName, MetricSpec>>
       stat: 'Sum',
       math: (a, b) => `${perSecond(a, b)}/1048576`,
     },
+    // Averages over one minute. The maximum is the busiest minute of the period, which the sums above cannot show.
+    volume_peak_iops: { from: 'metric', name: 'VolumeAvgIOPS', stat: 'Maximum' },
+    volume_peak_throughput_mibps: {
+      from: 'metric',
+      name: 'VolumeAvgThroughput',
+      stat: 'Maximum',
+      math: (kib) => `${kib}/1024`,
+    },
   },
 };
 
@@ -84,9 +110,9 @@ export class AwsCloud implements Cloud {
 
   constructor(config: { fallbackRegion: string }, factories: Partial<AwsClientFactories> = {}) {
     this.fallbackRegion = config.fallbackRegion;
-    this.cloudwatch = perRegion(factories.cloudwatch ?? ((region) => new CloudWatchClient({ region })));
-    this.ec2 = perRegion(factories.ec2 ?? ((region) => new EC2Client({ region })));
-    this.rds = perRegion(factories.rds ?? ((region) => new RDSClient({ region })));
+    this.cloudwatch = perRegion(factories.cloudwatch ?? ((region) => new CloudWatchClient(clientOptions(region))));
+    this.ec2 = perRegion(factories.ec2 ?? ((region) => new EC2Client(clientOptions(region))));
+    this.rds = perRegion(factories.rds ?? ((region) => new RDSClient(clientOptions(region))));
   }
 
   async metrics(
@@ -98,10 +124,7 @@ export class AwsCloud implements Cloud {
     if (!Number.isInteger(periodSeconds) || periodSeconds < 60 || periodSeconds % 60 !== 0)
       throw new Error(`Metric period must be a positive multiple of 60 seconds, got ${periodSeconds}`);
 
-    // Whole periods only: a period cut by either end of the range would report a misleadingly low rate.
-    const periodMs = periodSeconds * 1000;
-    const start = Math.ceil(range.from / periodMs) * periodMs;
-    const end = Math.floor(range.to / periodMs) * periodMs;
+    const { start, end } = wholePeriods(range, periodSeconds);
     if (start >= end) return [];
 
     const client = this.cloudwatch(this.region(resource));
@@ -143,6 +166,95 @@ export class AwsCloud implements Cloud {
           ? (await this.database(resource))?.TagList
           : (await this.volume(resource))?.Tags;
     return Object.fromEntries((list ?? []).flatMap((t) => (t.Key === undefined ? [] : [[t.Key, t.Value ?? '']])));
+  }
+
+  async sizeHistory(resource: ManagedResource, range: TimeRange, periodSeconds: number): Promise<SizeHistory> {
+    switch (resource.kind) {
+      case 'ec2':
+        return this.instanceHistory(resource, range, periodSeconds);
+      case 'rds':
+        return this.databaseHistory(resource, range);
+      case 'ebs':
+        // Its metrics are not shares of its size.
+        return { changedAt: null, knownFrom: range.from };
+    }
+  }
+
+  /**
+   * EC2 does not record resizes. One needs a stop and a start, which sets a new launch time, but so does an ordinary restart. The
+   * agent tells them apart if it reports InstanceType. A reboot does not touch the launch time.
+   */
+  private async instanceHistory(resource: ManagedResource, range: TimeRange, period: number): Promise<SizeHistory> {
+    const instance = await this.instance(resource);
+    const launchedAt = instance?.LaunchTime?.getTime() ?? range.to;
+    if (launchedAt <= range.from) return { changedAt: null, knownFrom: range.from };
+
+    const client = this.cloudwatch(this.region(resource));
+    const { start, end } = wholePeriods(range, period);
+    const current: QueryGroup[] = [];
+    const other: QueryGroup[] = [];
+    for (const [i, metric] of (await agentMetrics(client, resource.id, 'mem_used_percent')).entries()) {
+      const type = metric.Dimensions.find(({ Name }) => Name === 'InstanceType')?.Value;
+      if (type)
+        (type === instance?.InstanceType ? current : other).push(
+          agentQuery('memory_used_percent', `q${i}`, metric, period),
+        );
+    }
+    const times = async (groups: QueryGroup[]) =>
+      [...((await fetchGroups(client, groups, start, end)).get('memory_used_percent')?.keys() ?? [])].sort(
+        (a, b) => a - b,
+      );
+    const [now, before] = await Promise.all([times(current), times(other)]);
+    const lastBefore = before.at(-1);
+    if (lastBefore !== undefined) {
+      const changedAt = Math.min(launchedAt, now.find((t) => t > lastBefore) ?? launchedAt);
+      return { changedAt, knownFrom: changedAt };
+    }
+
+    // CloudWatch no longer lists a size that was left more than two weeks ago. All that remains of it is a gap.
+    const periodMs = period * 1000;
+    let knownFrom = range.from;
+    let previous = start - periodMs;
+    for (const t of [...now, end]) {
+      if (t - previous > 2 * periodMs && previous < range.to - MEMORY_OF_AWS_MS) knownFrom = t;
+      previous = t;
+    }
+    return { changedAt: null, knownFrom: Math.min(launchedAt, knownFrom) };
+  }
+
+  private async databaseHistory(resource: ManagedResource, range: TimeRange): Promise<SizeHistory> {
+    const [db, events] = await Promise.all([this.database(resource), this.databaseEvents(resource)]);
+    // Metrics belong to the name, which a restored or switched-over database can have taken from another one.
+    const times = [
+      db?.InstanceCreateTime,
+      ...events.filter((e) => CLASS_CHANGE.test(e.Message ?? '')).map((e) => e.Date),
+    ]
+      .flatMap((time) => (time ? [time.getTime()] : []))
+      .filter((time) => time > range.from);
+    return {
+      changedAt: times.length > 0 ? Math.max(...times) : null,
+      knownFrom: Math.max(range.from, range.to - MEMORY_OF_AWS_MS),
+    };
+  }
+
+  private async databaseEvents(resource: ManagedResource): Promise<Event[]> {
+    const client = this.rds(this.region(resource));
+    const found: Event[] = [];
+    let marker: string | undefined;
+    do {
+      const page = await client.send(
+        new DescribeEventsCommand({
+          SourceIdentifier: databaseName(resource),
+          SourceType: 'db-instance',
+          EventCategories: ['configuration change'],
+          Duration: MEMORY_OF_AWS_MS / MINUTE_MS,
+          ...(marker && { Marker: marker }),
+        }),
+      );
+      found.push(...(page.Events ?? []));
+      marker = page.Marker;
+    } while (marker);
+    return found;
   }
 
   private region(resource: ManagedResource): string {
@@ -198,7 +310,11 @@ export class AwsCloud implements Cloud {
         },
       });
 
-      if (spec.from === 'metric') {
+      if (spec.from === 'metric' && spec.math) {
+        const a = `${id}a`;
+        const queries = [query(a, spec.name, spec.stat, true), { Id: id, Expression: spec.math(a), ReturnData: true }];
+        groups.push({ metric, resultId: id, queries });
+      } else if (spec.from === 'metric') {
         groups.push({ metric, resultId: id, queries: [query(id, spec.name, spec.stat)] });
       } else if (spec.from === 'pair') {
         const [a, b] = [`${id}a`, `${id}b`];
@@ -212,15 +328,8 @@ export class AwsCloud implements Cloud {
           ],
         });
       } else {
-        for (const found of await agentMetrics(client, resource.id, spec.names)) {
-          const agentId = `q${groups.length}`;
-          groups.push({
-            metric,
-            resultId: agentId,
-            queries: [
-              { Id: agentId, ReturnData: true, MetricStat: { Metric: found, Period: period, Stat: 'Maximum' } },
-            ],
-          });
+        for (const found of await agentMetrics(client, resource.id, spec.name)) {
+          groups.push(agentQuery(metric, `q${groups.length}`, found, period));
         }
       }
     }
@@ -232,8 +341,8 @@ export class AwsCloud implements Cloud {
  * The agent adds dimensions of its own choosing, and a metric can only be read by its exact dimension set. The usual
  * config includes InstanceType, so one instance has several sets after a resize and all of them are needed.
  */
-async function agentMetrics(client: CloudWatchClient, instanceId: string, names: readonly string[]) {
-  const found: { Namespace: string; MetricName: string; Dimensions: Dimension[] }[] = [];
+async function agentMetrics(client: CloudWatchClient, instanceId: string, name: string): Promise<AgentMetric[]> {
+  const found: AgentMetric[] = [];
   let token: string | undefined;
   do {
     const page = await client.send(
@@ -244,12 +353,25 @@ async function agentMetrics(client: CloudWatchClient, instanceId: string, names:
       }),
     );
     for (const m of page.Metrics ?? []) {
-      if (m.MetricName && names.includes(m.MetricName))
-        found.push({ Namespace: 'CWAgent', MetricName: m.MetricName, Dimensions: m.Dimensions ?? [] });
+      if (m.MetricName === name) found.push({ Namespace: 'CWAgent', MetricName: name, Dimensions: m.Dimensions ?? [] });
     }
     token = page.NextToken;
   } while (token);
   return found;
+}
+
+function agentQuery(metric: MetricName, id: string, found: AgentMetric, period: number): QueryGroup {
+  const query = { Id: id, ReturnData: true, MetricStat: { Metric: found, Period: period, Stat: 'Maximum' } };
+  return { metric, resultId: id, queries: [query] };
+}
+
+/** A period cut by either end of the range would report a misleadingly low rate. */
+function wholePeriods(range: TimeRange, periodSeconds: number): { start: number; end: number } {
+  const periodMs = periodSeconds * 1000;
+  return {
+    start: Math.ceil(range.from / periodMs) * periodMs,
+    end: Math.floor(range.to / periodMs) * periodMs,
+  };
 }
 
 async function fetchGroups(

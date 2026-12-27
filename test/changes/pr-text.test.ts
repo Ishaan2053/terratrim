@@ -10,6 +10,16 @@ function named(address: string): Change {
 }
 
 describe('renderChangePr', () => {
+  it('lists only guards that can trip', () => {
+    const [item] = change().recommendations;
+    const guards = [
+      { ...item!.guards[0]!, metric: 'volume_iops' as const, breachWhen: 'below' as const, threshold: 0 },
+    ];
+    const { body } = renderChangePr(change({ recommendations: [{ ...item!, guards: [...item!.guards, ...guards] }] }));
+    expect(body).toContain('CPU above 80%');
+    expect(body).not.toContain('Volume IOPS');
+  });
+
   it('says what changes, why, what it saves and what happens next', () => {
     const { title, body, commitMessage } = renderChangePr(change());
     expect(title).toBe('Resize module.api["eu"].aws_instance.web[0] to m5.large (saves about $70.08/month)');
@@ -89,5 +99,12 @@ describe('renderRevertPr', () => {
     expect(body).toContain('| `m5.large` | `m5.xlarge` |');
     expect(body).toContain('never applies Terraform');
     expect(commitMessage).toContain('abc123');
+  });
+  it('names other resources that the revert would resize, however many and whatever they are called', () => {
+    const addresses = Array.from({ length: 25 }, (_, index) => `aws_instance.new${index}`);
+    const { body } = renderRevertPr(named('aws_instance.web'), { addresses, problems: ['main.tf:1 <b>'] });
+    expect(body).toContain('- `aws_instance.new19`\n- and 5 more');
+    expect(body).toContain('by now: main.tf:1 &lt;b&gt;');
+    expect(renderRevertPr(named('aws_instance.web')).body).not.toMatch(/Other resources|Check the plan/);
   });
 });

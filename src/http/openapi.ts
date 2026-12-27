@@ -17,7 +17,17 @@ export function createOpenApi(app: INestApplication, options: { secured: boolean
       description: 'A problem document',
       content: { 'application/problem+json': { schema: { $ref: '#/components/schemas/Problem' } } },
     });
-  if (options.secured) builder.addBearerAuth().addSecurityRequirements('bearer');
+  if (options.secured) {
+    builder
+      .addBearerAuth({
+        type: 'http',
+        scheme: 'bearer',
+        bearerFormat: 'opaque',
+        description:
+          'The value of TERRATRIM_API_TOKEN. For GET and HEAD, a browser may also send it as the password of Basic authentication, with any user name.',
+      })
+      .addSecurityRequirements('bearer');
+  }
   const document = SwaggerModule.createDocument(app, builder.build(), {
     operationIdFactory: (controller, method) => `${controller.replace(/Controller$/, '')}_${method}`,
   });
