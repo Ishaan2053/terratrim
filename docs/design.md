@@ -31,14 +31,22 @@ Other clouds, Kubernetes, reserved instances and savings plans, automatic mergin
 3. Every other expression is refused: conditionals, calls, templates, indexing, `each.value`, data sources.
 4. The value found in source must equal the value in state. Otherwise it is drift, and refused.
 5. The edit location is then searched in reverse. Every managed resource whose value flows from it must have the same
-   recommendation. Any other use of the same variable or local that cannot be followed is a refusal.
-6. After editing, the new files are parsed and traced again. The result must be the target value and nothing else may differ.
+   recommendation. Any other use of the same variable or local that cannot be followed is a refusal. So is reading the resource
+   as a whole, except where only another attribute is picked from it, as in `[for i in aws_instance.web : i.id]`. That is also
+   recognised through `values`, `concat`, `merge`, `tolist` and lists of instances, in template loops, and for a comparison with
+   `null`. Every other use of the whole resource counts as reading the size.
+6. Nothing we do not track may use the edited place: other root modules that reach it through any chain of local modules or through
+   the repository's own URL, other roots that could share a var file outside our root, and symbolic links that lead to it.
+7. Files that exist but could not be read are known to the tracer (`FileSet.unread`), and what depends on them is refused. A linked
+   file is read if its target is in the repository, but never edited through the link. Linked directories are not followed.
+8. After editing, the new files are parsed and traced again. The result must be the target value and nothing else may differ.
 
 ## Safety rules
 
 - A smaller EC2 size needs a memory metric (CloudWatch agent), because CPU alone cannot justify one. A newer generation of the
   same size does not, because its memory stays the same.
-- At least 14 days of data covering 90% of the periods.
+- At least 14 days of data covering 90% of the periods, all measured on the current size. `ResourceEvaluator` combines our own
+  record of deployments with what AWS can tell about resizes. [rules.md](rules.md) says how far that reaches.
 - One change to a resource at a time: either one size down in the same family, or the same size in a newer family from a short list
   of pairs. The next change waits until the last one is finished, so a regression has one cause.
 - Burstable, autoscaled and local-storage instances are refused.
@@ -47,7 +55,8 @@ Other clouds, Kubernetes, reserved instances and savings plans, automatic mergin
 - gp3 volumes always get an explicit `iops`. The AWS provider otherwise sends the gp2 figure from state, which gp3 may
   reject or charge for. This comes from reading the provider source, not from a real apply.
 - A resource that could not be examined is refused as `evaluation-failed`, apart from those with too little data.
-- Missing data is never read as healthy: the change ends as `inconclusive`, not `verified`.
+- Missing data is never read as healthy: a gap of more than an hour starts the watch again, and without a full watch before the
+  deadline the change ends as `inconclusive`, not `verified`.
 
 ## Durable workflow
 
@@ -60,29 +69,59 @@ once.
 stateDiagram-v2
   [*] --> proposed: scan
   proposed --> proposed: source moved, planned again
-  proposed --> [*]: no longer holds
+  proposed --> [*]: no longer holds, and no pull request exists
   proposed --> pr_open
   pr_open --> merged
   pr_open --> closed
-  merged --> watching: live everywhere
-  merged --> stalled: never deployed
+  closed --> pr_open: reopened
+  closed --> merged: reopened and merged
+  merged --> watching: live everywhere, or somewhere at the deadline
+  merged --> regressed: live somewhere, and unhealthy
+  merged --> stalled: live nowhere at the deadline
+  merged --> reverted: rolled back by hand
   merged --> superseded: resized by someone else
   watching --> verified
   watching --> inconclusive: not enough data by the deadline
-  watching --> superseded
+  watching --> reverted: rolled back by hand
+  watching --> superseded: resized by someone else, or gone
   watching --> regressed
   regressed --> revert_open
-  regressed --> reverted: source already restored
+  regressed --> reverted: old size already restored
   regressed --> superseded
   revert_open --> reverted
   revert_open --> revert_closed
+  revert_closed --> revert_open: reopened
+  revert_closed --> reverted: reopened and merged
 ```
 
 `src/core/lifecycle.ts` is the source of this table, and the store rejects any other move.
 
 A regressed change normally ends through its revert pull request. If a person has already restored the source it ends as
-`reverted`, and if someone has resized the resource by hand it ends as `superseded`. Otherwise it stays `regressed`, with a
-note, until somebody acts.
+`reverted`, and if someone has chosen another size by hand it ends as `superseded`. Otherwise it stays `regressed`, with a
+note, until somebody acts. The revert names resources that started to use the same value after the merge, because merging it
+resizes them too. If they cannot be traced it says that instead, and is opened all the same.
+
+**Changes to several resources.** The `deployments` table holds, for each resource (its address, region and id when the change was
+proposed, because workspaces share addresses), when it was first seen at the new size and
+since when the current instance has run at it. So each resource has a watch of its own:
+
+- While an apply has reached only some resources, those are watched already. At the deploy deadline the watch goes on for them
+  alone. The reason of the change names the others, and so does the verdict.
+- A resource that is removed, resized or rolled back leaves the watch. The change goes on for the rest, and ends when none is left.
+- If all that is left was rolled back to the original size, the change ends as `reverted`.
+- A size that was closed, reverted or rolled back counts as rejected for that resource and is not proposed again. For one rolled
+  back resource of several this holds however the change ends. Attributes that a change only adds, such as the IOPS of a gp3
+  volume, do not make it a different proposal.
+- A resource that AWS does not know is not given up at once, because Terraform may be replacing it. It counts as gone after six
+  hours if the state does not list it either, and at the watch deadline in any case. The replacement starts a new watch, which
+  ends no later than the deadline of the first.
+
+**Closed pull requests.** `closed` and `revert_closed` are finished: their resources are free for other proposals. The pull request
+is still read for 30 days, and if people reopen it the change goes on, unless a newer change covers the same resources.
+
+**Attempts that failed.** If opening a pull request fails and the proposal then stops being valid, Terratrim asks the forge whether
+that branch has a pull request. If it has, the change becomes `pr_open` with a reason that says it is out of date. If not, the
+change is dropped and its place under `maxOpenPrs` is free again.
 
 Metrics that cannot be read before the watch deadline are retried on every tick. After it, one more failure ends the change as
 `inconclusive`.
@@ -129,7 +168,7 @@ Dotted lines are ports. `ChangesModule` does not know the modules behind them: w
 | Root module | CLOUD | FORGE | STATE_SOURCE | CHANGE_STORE |
 |---|---|---|---|---|
 | `AppModule` (`serve`) | `AwsModule` | `GitHubModule` | `TerraformModule` | SQLite file |
-| `ScanModule` (`scan`) | `AwsModule` | `LocalForgeModule` | `TerraformModule` | in memory |
+| `ScanModule` (`scan`, `explain`) | `AwsModule` | `LocalForgeModule` | `TerraformModule` | in memory |
 | `DemoModule` (`demo`) | `SimulationModule` | `SimulationModule` | `SimulationModule` | in memory |
 | `test/support/workflow.ts` | `overrideProvider` | `overrideProvider` | `overrideProvider` | `overrideProvider` |
 
@@ -140,8 +179,13 @@ Dotted lines are ports. `ChangesModule` does not know the modules behind them: w
   carry on.
 - `WorkflowLease` queues runs in this process and keeps other processes out. `renew()` comes before every effect that must not
   happen twice.
+- `PlacementService` compares live sizes with the change and keeps the `deployments` table. `HealthService` judges the metrics of
+  what is deployed.
 - `ChangeRecorder` moves changes: first the store, then the event.
 - `PullRequestService` is the only caller of `ensurePullRequest`.
+
+`scan` runs `ScanService` once and reports what it stored. `explain` does the same and then repeats the steps of the scan for one
+resource, to show what the measurements alone would support and how far its size can be traced.
 
 ### Events
 
@@ -176,6 +220,9 @@ have to be our own code, and its `ConfigService` would open the whole environmen
   process.
 - Event listeners are registered in `onApplicationBootstrap`. Nest calls the deepest modules first, so that happens before
   `JobsService` starts the first jobs in the same phase.
+- A run that finds the lease taken, for example by a process that was killed, counts as neither success nor failure and is tried
+  again a minute later. `/readyz` stays at 503 until a scan has really run, and goes back to 503 if a job runs for more than an hour.
+- Nest starts the jobs before it binds the port, so `serve` closes the application if that fails.
 - `scan` and `advance` run one at a time; one that comes due while the other runs waits for it. On shutdown the running job gets
   ten seconds in `onModuleDestroy`, the first phase. The database closes in `onApplicationShutdown`, the last one, after the HTTP
   server. Being on different phases, they do not depend on how Nest orders providers within one. Being killed is safe too.
@@ -218,7 +265,7 @@ have to be our own code, and its `ConfigService` would open the whole environmen
 |---|---|---|
 | `src/core` | types, ports and their tokens, the lifecycle table, small shared helpers | no |
 | `src/hcl` | `parseHcl` | no |
-| `src/terraform` | `parseState`, `planEdits`, `applyEdits`, `planRevert`, `resolveAttribute`, all pure; state sources | module only |
+| `src/terraform` | `parseState`, `planEdits`, `checkRootModule`, `findConsumers`, `applyEdits`, `planRevert`, `resolveAttribute`, all pure; state sources | module only |
 | `src/analysis` | rules, their registry, `CostAnalysisService`; `judge` is pure | yes |
 | `src/changes` | the workflow; pull request texts are pure | yes |
 | `src/events` | event classes, `DomainEvents`, the logging listener | yes |
@@ -229,7 +276,7 @@ have to be our own code, and its `ConfigService` would open the whole environmen
 | `src/jobs`, `src/http` | the schedule; status page, API, events, health and metrics | yes |
 | `src/text` | diffs, three-way merge, terminal output | no |
 | `src/sim` | simulated account, repository, pipeline and clock; the demo | demo only |
-| `src/app`, `src/cli` | `AppModule` and `serve`; the command line and `scan` | yes |
+| `src/app`, `src/cli` | `AppModule` and `serve`; the command line, `scan` and `explain` | yes |
 
 ## Simulation
 

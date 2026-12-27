@@ -9,7 +9,8 @@
         "cloudwatch:ListMetrics",
         "ec2:DescribeInstances",
         "ec2:DescribeVolumes",
-        "rds:DescribeDBInstances"
+        "rds:DescribeDBInstances",
+        "rds:DescribeEvents"
       ],
       "Resource": "*"
     },

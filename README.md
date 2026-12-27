@@ -69,7 +69,7 @@ Common reasons:
 
 | Reason | Why |
 |---|---|
-| No memory metric on EC2 | CPU alone cannot justify less memory. Install the CloudWatch agent |
+| No memory metric on EC2 | CPU alone cannot justify less memory. Install the CloudWatch agent. Windows is not supported yet |
 | Less than 14 days of data, or gaps | The busy hours could be missing |
 | Burstable, autoscaled or local-disk instances | Their size means something else, or something else manages it |
 | The value comes from a conditional, function call or data source | There is no single literal that is safe to edit |
@@ -90,7 +90,16 @@ npm run build   # once, in the terratrim directory
 node /path/to/terratrim/dist/main.js scan --state s3://my-bucket/shop/terraform.tfstate
 ```
 
-`--state` also takes a file, `--root` names a root module in a subdirectory, and `--help` lists the rest.
+`--state` also takes a file, `--root` names a root module in a subdirectory, and `--help` lists the rest. With another backend, run
+`terraform state pull > terraform.tfstate` first; the file holds secrets, so do not commit it.
+
+To see why one resource would or would not be changed, with the measurements and where in the source its size is set:
+
+```sh
+node /path/to/terratrim/dist/main.js explain aws_instance.ci --state s3://my-bucket/shop/terraform.tfstate
+```
+
+`npm link` in the terratrim directory is optional. It gives you a `terratrim` command to use instead of `node .../dist/main.js`.
 
 **3. Run the service as a dry run**, which is the default. It lists findings on <http://127.0.0.1:3000> and opens nothing.
 
@@ -116,9 +125,9 @@ Without `TERRATRIM_API_TOKEN` there is no login, so keep the service on `127.0.0
 ## Architecture
 
 One NestJS process. `ChangesModule` holds the workflow and depends only on ports: `CLOUD`, `FORGE`, `STATE_SOURCE` and `CHANGE_STORE`.
-`serve`, `scan` and `demo` are three root modules that import it with different adapters behind those ports, so the demo and the tests
-run the same workflow as production. Cost rules and state handlers are providers with a decorator. Registries find them through
-Nest's `DiscoveryService` and stop start-up if one is missing or two conflict.
+`serve`, `scan` and `demo` have three root modules that import it with different adapters behind those ports, so the demo and the
+tests run the same workflow as production. `explain` uses the module of `scan`. Cost rules and state handlers are providers with a
+decorator. Registries find them through Nest's `DiscoveryService` and stop start-up if one is missing or two conflict.
 
 Adding a rule takes one class. This one suggests the AMD twin of an `m6i` instance:
 
@@ -158,7 +167,8 @@ network, as `Ec2GenerationRule` does. [docs/design.md](docs/design.md) explains 
 - Savings are estimates at on-demand list prices for Linux. Reserved Instances, Savings Plans and discounts are not considered.
 - `verified` means that health held up for the watch period. Nobody has checked a bill.
 - Prices cover four regions: `us-east-1`, `us-west-2`, `eu-west-1` and `ap-south-1`. Elsewhere it refuses.
-- One repository and one root module per process and database.
+- One repository and one root module per process and database. `state` must list every state and workspace of that root module, because an
+  edit reaches all of them.
 
 ## Development
 

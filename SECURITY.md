@@ -18,4 +18,4 @@ Only the latest version gets fixes.
 - **There is no login unless you set `TERRATRIM_API_TOKEN`.** The status page and the API show resource names, sizes and costs.
   Terratrim listens on `127.0.0.1` unless you change `host`. In the Docker image it listens on every address of the container, so publish the port on `127.0.0.1`, as
   `compose.yaml` does, or set a token and add TLS in front.
-- **Credentials come from the environment only.** A credential in `terratrim.json` is rejected.
+- **Credentials come from the environment only.** A credential in `terratrim.json` or in `githubUrl` is rejected.

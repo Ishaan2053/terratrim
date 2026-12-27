@@ -55,6 +55,8 @@ bash scripts/smoke-image.sh terratrim
 
 - A wrong pull request costs more trust than a missed saving. When a rule or the tracer is not sure, it refuses and says why.
 - AWS access stays read-only.
+- Every message names what is wrong and what to do next, and never repeats a value that may be a secret.
+- A new refusal code needs an entry in `src/cli/advice.ts`, which `terratrim explain` prints.
 - A bug fix comes with a test that fails without it. A new external effect in the workflow comes with a crash scenario in
   `test/changes`.
 - Inject ports and classes with an explicit `@Inject(...)`. The test transform does not reliably emit the type metadata that Nest

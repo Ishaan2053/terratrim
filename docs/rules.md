@@ -24,12 +24,33 @@ An instance and its root volume are two resources, as they are to AWS. Each can 
 
 | Check | Limit |
 |---|---|
-| History | at least 14 days |
+| History | at least 14 days on the current size, see below |
 | Coverage of each metric it reads | at least 90% of the periods |
-| Price | known for the region, before and after, and lower after |
+| Price | known for the region, before and after, and lower after. Outposts, Local Zones and Wavelength Zones are refused |
 
 "p99" ignores the busiest 1% of periods. "Peak" is the single worst period. A guard is a limit watched after deployment. It trips
 after 3 datapoints in a row.
+
+### Which data belongs to the current size
+
+A percentage measured on a larger size says little about the current one, so older data is left out:
+
+- Terratrim knows when its own changes were deployed. After a revert, or a resize by someone else, it counts from the end of that change.
+- **RDS**: the event log of the database shows class changes. It goes back 14 days. Metrics from before a database was created under
+  the same name do not count either.
+- **EC2**: a resize needs a stop and a start. If the instance was not started again during the lookback, all data counts. A reboot is
+  not a start. If it was, the `InstanceType` dimension of the CloudWatch agent's metrics shows whether the type changed. It is in the
+  configuration that the agent's wizard writes. Without it, AWS gives no way to tell a resize from a restart, and only data since the start counts.
+- **EBS**: IOPS and throughput are not shares of the size, so all data counts.
+
+Where nobody can say which size older data belongs to, as with RDS events from more than 14 days ago, it never supports a change, but a
+busy period in it can still prevent one, even if most of that data is missing.
+
+### The watch
+
+A change is `verified` when every required metric stayed within its guard for the whole watch period, with 95% of its datapoints.
+A gap of more than an hour starts the watch period again, because nobody knows how the resource was meanwhile. If no full period fits before the
+deadline, the change ends as `inconclusive`.
 
 A resource tagged `terratrim:ignore = "true"` is left alone. For a root volume the tag can be on the volume or on its instance.
 
@@ -41,10 +62,16 @@ A resource tagged `terratrim:ignore = "true"` is left alone. For a root volume t
 |---|---|---|
 | CPU | p99 70%, peak 90% | 1.1 times the projected peak, between 50% and 95% |
 | Memory | p99 80%, peak 90% | the same |
-| Network | peak 70% of the advertised bandwidth | 95% of it, not required |
-| Status checks | | any failure |
+| Network | peak 70% of the advertised bandwidth; busiest hour 70% of the baseline | 95% of the advertised bandwidth, not required |
+| Status checks | not failing already | any failure |
 
-Without a memory metric this rule refuses, because CPU alone cannot justify less memory. Burstable, local-disk, metal,
+A size with "up to" some bandwidth only bursts to it, for 5 to 60 minutes, and then falls back to its baseline. The baselines are in
+`src/aws/network-baseline.ts`. [3] [4] [5] Where AWS publishes none, the busiest hour may not average more than 0.25 Gbps. Incoming and
+outgoing traffic are added up, although AWS limits each on its own, so this errs on the safe side. The watch cannot see throttling:
+traffic held at the baseline looks like less traffic.
+
+Without a memory metric this rule refuses, because CPU alone cannot justify less memory. That includes Windows: its counter
+"% Committed Bytes In Use" is a share of RAM and page file together, so it does not show how much RAM is needed. Burstable, flex, local-disk, metal,
 accelerated, Spot and dedicated instances are refused too.
 
 ## EC2 newer generation
@@ -57,7 +84,8 @@ accelerated, Spot and dedicated instances are refused too.
 | `c5` | `c6a` | 10%, in eu-west-1 14.5%, in ap-south-1 45% |
 | `r5` | `r6a` | 10%, in ap-south-1 45% |
 
-CPU and network have the same limits and guards as for right-sizing, because the processor is a different one. No memory metric is
+CPU, network and status checks have the same limits and guards as for right-sizing, because the processor is a different one. The
+network baseline is only checked if it gets lower. No memory metric is
 needed. A size that the newer family does not have, such as `c5.9xlarge`, is refused.
 
 **Why these pairs are safe to suggest**
@@ -112,7 +140,11 @@ The default `max_connections` follows the formulas of [7], with 90% of the memor
 |---|---|
 | IOPS and throughput | the observed peak plus 20%, but no more headroom than gp2 itself could deliver |
 | IOPS | at least 3000 and at least 4 per MiB/s; always written to the source |
-| Guards | the higher of the observed peak and 95% of what is provisioned |
+| Guards | the higher of the observed peak and 95% of what is provisioned, where gp2 could have done more; elsewhere only that data keeps arriving |
+
+Peaks are those of the busiest minute (`VolumeAvgIOPS` and `VolumeAvgThroughput`), and the guards watch the same metrics. [11] AWS
+publishes them for volumes on Nitro instances. For other volumes there are only averages over each period. The rule then provisions at least
+the IOPS gp2 had, and the pull request says that short throttling of throughput would go unnoticed.
 
 It is refused when the extra IOPS and throughput cost more than the lower storage price saves, and on Outposts.
 
@@ -139,10 +171,10 @@ edit would destroy and recreate the instance. Use `aws_ebs_volume` with `aws_vol
 | Code | Meaning |
 |---|---|
 | `already-right-sized` | Nothing smaller, newer or cheaper that fits the observed load. Also used for the opt-out tag. |
-| `insufficient-data` | Less than 14 days, or a metric is missing or covers less than 90%. |
+| `insufficient-data` | Less than 14 days that certainly belong to the current size, or a metric is missing or covers less than 90%. |
 | `evaluation-failed` | Reading or judging the resource failed. Says nothing about the resource. The cause is in the log. |
-| `missing-memory-metric` | EC2 without a memory metric from the CloudWatch agent. |
-| `burstable` | CPU use of a `t` type depends on credits. |
+| `missing-memory-metric` | EC2 without a memory metric from the CloudWatch agent for Linux. |
+| `burstable` | A `t` or `-flex` type. AWS guarantees only part of its CPU all the time. |
 | `autoscaled` | An Auto Scaling group manages the instance. |
 | `local-storage` | The type has local disks, which a resize would change. |
 | `unsupported-engine` | An RDS engine other than MySQL, PostgreSQL and MariaDB. |
@@ -152,7 +184,7 @@ edit would destroy and recreate the instance. Use `aws_ebs_volume` with `aws_vol
 | `remote-module` | The resource is in a module without a local source. |
 | `ignored-by-lifecycle` | `ignore_changes` covers the attribute. |
 | `drift` | Source and state disagree. |
-| `shared-source` | The same value feeds something that should not change. |
+| `shared-source` | The same value feeds something that should not change, or something Terratrim does not track. |
 | `parse-error` | A Terraform file could not be parsed. |
 
 ## Limits
@@ -177,3 +209,4 @@ Read on 28 December 2026.
 8. [General Purpose SSD volumes](https://docs.aws.amazon.com/ebs/latest/userguide/general-purpose.html)
 9. [AWS provider, `ec2_instance.go`](https://github.com/hashicorp/terraform-provider-aws/blob/main/internal/service/ec2/ec2_instance.go)
 10. [ModifyVolume](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifyVolume.html)
+11. [CloudWatch metrics for EBS](https://docs.aws.amazon.com/ebs/latest/userguide/using_cloudwatch_ebs.html)
