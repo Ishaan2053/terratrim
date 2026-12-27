@@ -1,0 +1,30 @@
+# Put the settings in .env, which git ignores. The least it needs:
+#
+#   TERRATRIM_REPO=owner/name
+#   TERRATRIM_STATE=s3://bucket/key
+#   GITHUB_TOKEN=...
+#
+# AWS credentials are found the usual way: a role on the host, or AWS_* variables in .env.
+services:
+  terratrim:
+    build: .
+    image: terratrim
+    env_file: .env
+    # There is no login without TERRATRIM_API_TOKEN, and no TLS, so only this machine can connect.
+    ports:
+      - '127.0.0.1:3000:3000'
+    volumes:
+      - data:/data
+    restart: unless-stopped
+    # A running job gets ten seconds to finish, which is also when Docker would kill the process by default.
+    stop_grace_period: 30s
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  data:

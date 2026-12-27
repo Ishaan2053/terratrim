@@ -1,0 +1,15 @@
+# Only what the Dockerfile copies, so that a credential or database in the working directory never reaches the image.
+*
+!package.json
+!package-lock.json
+!tsconfig.json
+!tsconfig.build.json
+!LICENSE
+!src
+!data
+!examples
+!docs/iam-policy.json
+examples/**/.terraform
+**/.env
+**/*.db
+**/*.db-*
