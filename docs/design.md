@@ -309,4 +309,9 @@ gets the same ports as in production and nothing else. Load is defined in absolu
 instance shows higher percentages because it is smaller, not because a script says so. The pretend `terraform apply` reads
 the merged source through the real parser and tracer.
 
-It cannot show that real CloudWatch data, provider behaviour or GitHub responses match our assumptions.
+It cannot show that real CloudWatch data, provider behaviour or GitHub responses match our assumptions. Two tests go further:
+
+- `test/terraform/oracle.test.ts` compares the tracer and its edits with what Terraform and the AWS provider plan for new resources.
+  It does not cover updates of existing ones, `ignore_changes` or drift.
+- `test/e2e` runs the built `serve` as real processes, against fake servers for AWS, GitHub and the webhook, and kills them at chosen
+  and unplanned moments.

@@ -5,7 +5,7 @@ Read [docs/design.md](docs/design.md) first. It explains the workflow and the mo
 
 ## Setting up
 
-You need Node 24 or later. Go is optional.
+You need Node 24 or later. Go and Terraform are optional.
 
 ```sh
 npm ci
@@ -21,7 +21,7 @@ The demo needs no AWS account, GitHub token or Terraform. To run the service its
 |---|---|
 | `npm run lint` | Formatting and lint. `npm run format` fixes most of it |
 | `npm run typecheck` | Types, including tests and scripts |
-| `npm test` | All tests. `npm test -- test/analysis` runs one folder |
+| `npm test` | All tests. `npm test -- test/analysis` runs one folder. It builds first, because some tests run the built program. `npx vitest` alone uses the last build |
 
 CI runs these on every pull request, with the tests on Linux, Windows and macOS. It also runs the checks below.
 
@@ -30,6 +30,15 @@ an error, and to search further than usual:
 
 ```sh
 REQUIRE_HCL_ORACLE=1 HCL_RUNS=20000 HCL_SEED=7 npm test -- test/hcl
+```
+
+**The tracer against Terraform.** Terraform plans many small configurations as new resources, before and after our edits, and the test
+compares what changed with what we said would change. `npm test` includes it when Terraform is installed and `TF_PLUGIN_CACHE_DIR` names
+an existing directory, because the AWS provider takes 800 MB. It uses no credentials. To make a missing Terraform an error, and to
+search further than usual:
+
+```sh
+REQUIRE_TERRAFORM_ORACLE=1 TERRAFORM_RUNS=300 TERRAFORM_SEED=7 npm test -- test/terraform/oracle.test.ts
 ```
 
 **Terraform on our edits.** This applies the planned edits to a copy of `examples/shop`. It needs Terraform and downloads the AWS

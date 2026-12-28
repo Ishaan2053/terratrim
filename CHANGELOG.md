@@ -5,6 +5,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Fixed
+
+- Two processes that start at the same moment on a new database no longer make one of them fail with `database is locked`.
+- Hidden `.tf` files such as macOS's `._main.tf` are ignored, as Terraform does. They could make a whole module untraceable.
+- `serve` keeps answering while it scans thousands of resources. Planning thousands of edits could block it for over a minute, and now
+  takes seconds.
+- When AWS limits the rate of requests, a scan slows down. Before, it reported some resources as `evaluation-failed`.
+- A scan makes a sixth fewer AWS requests, and a change to many resources no longer reads all of their metrics at once.
+
 ## [0.1.0] - 2026-12-28
 
 The first version.
