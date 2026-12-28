@@ -1,6 +1,6 @@
 import { failedCompletely } from '../changes/run-summary.js';
 import type { AttributeChange, Evidence, Refusal, TraceHop } from '../core/types.js';
-import { usd } from '../core/values.js';
+import { splitTrail, trailText, usd } from '../core/values.js';
 import { indent, type Paint, paintDiff, printable, wrap } from '../text/terminal.js';
 
 export interface ScanReport {
@@ -55,7 +55,7 @@ export function renderScan(report: ScanReport, paint: Paint, width: number): str
     for (const { address, ...evidence } of item.evidence) {
       paragraph(`${item.addresses.length > 1 ? `${address} ` : ''}${evidenceText(evidence)}`, '  ');
     }
-    paragraph(`Set at: ${item.trail.map((hop) => `${hop.description} (${hop.file}:${hop.line})`).join(' <- ')}`, '  ');
+    for (const trail of splitTrail(item.trail)) paragraph(`Set at: ${trailText(trail)}`, '  ');
     line(indent(paintDiff(item.diff.trimEnd(), paint), '  '));
     for (const caveat of item.caveats) paragraph(`- ${caveat}`, '  ');
   }

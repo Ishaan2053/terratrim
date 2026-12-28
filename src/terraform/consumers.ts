@@ -7,7 +7,7 @@ import { heldIn, readOf } from './lookups.js';
 import { rejectOutsideUse } from './outside-callers.js';
 import { rejectReaders } from './readers.js';
 import { ROOT_BLOCK } from './root-volume.js';
-import { at, attributeOf, attributesIn, type Located, type Named } from './syntax.js';
+import { at, attributeOf, attributesIn, type Located, type Named, nameOf } from './syntax.js';
 
 const EDITABLE = new Set(['aws_instance', 'aws_db_instance', 'aws_ebs_volume']);
 const MODULE_META = new Set(['source', 'version', 'count', 'providers', 'depends_on']);
@@ -88,7 +88,7 @@ export function consumersOf(config: Configuration, holder: Holder): Consumer[] {
         if (!target) {
           throw new Refused(
             'shared-source',
-            `${kind}.${name} is also used at ${at(file, attribute)}, which is not tracked`,
+            `${at(file, attribute)}${blocks[0] ? ` (${nameOf(blocks[0])})` : ''} also uses ${kind}.${name}, in a way that cannot be followed`,
           );
         }
         if ('type' in target) found.push(target);

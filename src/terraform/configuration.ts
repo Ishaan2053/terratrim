@@ -2,11 +2,13 @@ import { attempt, Refused } from '../core/refused.js';
 import type { ManagedResource, TraceHop } from '../core/types.js';
 import type { Attribute, Block, Expression, HclFile } from '../hcl/ast.js';
 import { type InstanceKeys, instanceKeys, label } from './addresses.js';
+import { DataSources } from './data-sources.js';
+import { FileReads } from './file-reads.js';
 import { localSource, ModuleCalls, sourceOf } from './module-calls.js';
 import { ModuleReader } from './module-reader.js';
 import { nestedBlock } from './root-volume.js';
 import { at, attributeOf, cleanDir, type Located, lineOf, type Named, rejectRepeatedAttributes } from './syntax.js';
-import { isSharedVarFile, type Source, varFileHint, varFilePaths } from './var-files.js';
+import { isSharedVarFile, type Source, varFileHint, varFilePaths, varFilesSetting } from './var-files.js';
 
 /** One use of a directory: the root, or a particular chain of module calls. */
 export interface Scope {
@@ -50,6 +52,8 @@ export class Configuration {
   readonly root: Scope;
   readonly modules: ModuleReader;
   private knownCalls: ModuleCalls | null = null;
+  private knownReads: FileReads | null = null;
+  private knownDataSources: DataSources | null = null;
   private readonly scopes: Scope[] = [];
 
   /** Give it the reader of an earlier version of the same source, and only what changed since is parsed. */
@@ -83,6 +87,16 @@ export class Configuration {
   get calls(): ModuleCalls {
     this.knownCalls ??= new ModuleCalls(this.modules);
     return this.knownCalls;
+  }
+
+  get fileReads(): FileReads {
+    this.knownReads ??= new FileReads(this.modules);
+    return this.knownReads;
+  }
+
+  get dataSources(): DataSources {
+    this.knownDataSources ??= new DataSources(this.modules, this.root);
+    return this.knownDataSources;
   }
 
   scopesOf(dir: string): Scope[] {
@@ -150,7 +164,7 @@ export class Configuration {
     }
     const fallback = attributeOf(variable.node, 'default');
     if (!fallback) {
-      const hint = scope.parent ? '' : varFileHint(this.modules, this.source, name);
+      const hint = scope.parent ? '' : varFileHint(varFilesSetting(this.modules, this.source, name));
       throw new Refused(
         'untraceable-expression',
         `var.${name} at ${at(variable.file, variable.node)} has no value in the configuration${hint && `. ${hint}`}`,

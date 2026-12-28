@@ -1,3 +1,4 @@
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: these are HCL templates
 import { describe, expect, it } from 'vitest';
 import { big, codes, resource, run, small, variable, web } from './planning.js';
 
@@ -26,6 +27,66 @@ describe('another root that reaches the edited module', () => {
     expect(codes(run({ ...layered, 'web2/main.tf': loop }, options))).toEqual(['shared-source']);
   });
 
+  describe('through a source that is not plain text', () => {
+    const files = { 'prod/main.tf': call('../web'), 'web/main.tf': web(big) };
+    const plan = (more: Record<string, string>) => run({ ...files, ...more }, { change: [a], rootDir: 'prod' });
+    const staging = (source: string) => `module "b" {\n  source = ${source}\n}\n`;
+
+    it.each(['("../web")', '"${"../web"}"', '"..\\\\web"', 'var.src', '"../${var.name}"', 'var.x ? "../web" : "../n"'])(
+      'refuses %s',
+      (source) => {
+        const out = plan({ 'staging/main.tf': staging(source) });
+        expect(codes(out)).toEqual(['shared-source']);
+        expect(out.refusals[0]?.detail).toContain('staging');
+        expect(codes(plan({ 'staging/main.tofu': staging(source) }))).toEqual(['shared-source']);
+        expect(codes(plan({ 'staging/main.tf': `${staging(source)}resource {{{` }))).toEqual(['shared-source']);
+      },
+    );
+
+    it('does not matter for the root module itself, or for other sources', () => {
+      expect(run({ 'main.tf': web(big) + staging('var.src') }).refusals).toEqual([]);
+      const bucket = 'resource "aws_s3_object" "o" {\n  source = var.src\n}\n';
+      expect(plan({ 'staging/main.tf': bucket, 'staging/main.tofu': bucket }).refusals).toEqual([]);
+    });
+  });
+
+  describe('from Terragrunt or Terraform Stacks', () => {
+    const files = { 'prod/main.tf': call('../modules/web'), 'modules/web/main.tf': web(big) };
+    const plan = (path: string, text: string) => run({ ...files, [path]: text }, { change: [a], rootDir: 'prod' });
+
+    it.each([
+      ['live/terragrunt.hcl', 'terraform {\n  source = "../modules//web"\n}\n'],
+      ['live/terragrunt.hcl', 'terraform {\n  source = "${get_repo_root()}/modules/web"\n}\n'],
+      ['prod/terragrunt.hcl', 'terraform {\n  source = "../modules/web"\n}\n'],
+      ['live/x.tfstack.hcl', 'component "web" {\n  source = "../modules/web"\n}\n'],
+      ['live/x.tfcomponent.hcl', 'component "web" {\n  source = "../modules/web"\n}\n'],
+    ])('refuses %s', (path, text) => {
+      const out = plan(path, text);
+      expect(codes(out)).toEqual(['shared-source']);
+      expect(out.refusals[0]?.detail).toContain(path);
+    });
+
+    it.each([
+      ['live/terragrunt.hcl', 'terraform {\n  source = "../modules/db"\n}\ninputs = {\n  source = var.x\n}\n'],
+      ['modules/web/web.tftest.hcl', 'run "a" {\n  module {\n    source = "../web"\n  }\n}\n'],
+      ['live/.terragrunt-cache/x/main.tf', call('../../../modules/web')],
+      ['image.pkr.hcl', 'source "amazon-ebs" "x" {\n  source_ami = var.ami\n}\n'],
+    ])('allows %s', (path, text) => {
+      expect(plan(path, text).refusals).toEqual([]);
+    });
+
+    it('still counts the module as a root that may read a var file', () => {
+      const root = variable() + web('var.size');
+      const sources = {
+        'app/main.tf': root,
+        'batch/main.tf': root,
+        'common.tfvars': `size = ${big}\n`,
+        'live/terragrunt.hcl': 'terraform {\n  source = "../batch"\n}\n',
+      };
+      expect(codes(run(sources, { rootDir: 'app', varFiles: ['common.tfvars'] }))).toEqual(['shared-source']);
+    });
+  });
+
   describe("by the repository's own URL", () => {
     const files = { 'prod/main.tf': call('../m'), 'm/main.tf': web(big) };
     const repository = { name: 'acme/infra', baseBranch: 'main' };
@@ -41,6 +102,11 @@ describe('another root that reaches the edited module', () => {
       'git::ssh://git@github.com/Acme/Infra.git//m?depth=1',
       'git@github.com:acme/infra.git//m',
       'github.com/acme/infra//m',
+      ...['', 'HEAD', 'refs/heads/main', 'heads/main', 'origin/main'].map(
+        (ref) => `github.com/acme/infra//m?ref=${ref}`,
+      ),
+      'https://github.com/acme/infra/archive/refs/heads/main.zip//infra-main/m',
+      'https://github.com/acme/infra/archive/main.tar.gz//infra-main/m?x=1',
     ])('refuses %s', (source) => {
       const out = plan(source);
       expect(codes(out)).toEqual(['shared-source']);
@@ -50,6 +116,8 @@ describe('another root that reaches the edited module', () => {
     it.each([
       'git::https://github.com/acme/infra.git//m?ref=v1.2.0',
       'git::https://github.com/acme/other.git//m',
+      'github.com/acme/infra//m?ref=origin/next',
+      'https://github.com/acme/infra/archive/refs/tags/v1.zip//infra-1/m',
       'github.com/acme/infra//other',
       'acme/infra/aws//m',
     ])('is not confused by %s', (source) => {
@@ -119,6 +187,18 @@ describe('a var file outside the root directory', () => {
     const own = { 'app/main.tf': root, 'app/envs/prod.tfvars': `size = ${big}\n`, 'batch/main.tf': root };
     expect(run(own, { rootDir: 'app', varFiles: ['envs/prod.tfvars'] }).refusals).toEqual([]);
   });
+});
+
+it('warns about a root below ours that may load the same var file', () => {
+  const root = variable() + web('var.size');
+  const plan = (files: Record<string, string>, varFiles: string[]) =>
+    run({ 'main.tf': root, 'staging/main.tf': root, ...files }, { varFiles }).plans[0]?.recommendations[0]?.caveats;
+  const size = `size = ${big}\n`;
+  expect(plan({ 'common.tfvars': size }, ['common.tfvars'])).toEqual([
+    'staging also declares var.size. If it is deployed with common.tfvars, this edit reaches it too.',
+  ]);
+  expect(plan({ 'terraform.tfvars': size }, [])).toEqual([]);
+  expect(plan({ 'common.tfvars': size, 'staging/main.tf': web(small) }, ['common.tfvars'])).toEqual([]);
 });
 
 describe('one root deployed once per environment', () => {
@@ -201,6 +281,26 @@ describe('one root deployed once per environment', () => {
         `instance_type is m5.large at main.tf:2 but m5.xlarge in state. var.size: ${hint}`,
       );
       expect(detail(variable(), { 'terraform.tfvars': `size = ${small}\n` })).toContain(hint);
+    });
+
+    it('refuses an edit that such a file with the same value would override', () => {
+      const same = 'The edit of var.size in main.tf may have no effect. It is set in envs/prod.tfvars. Pass the one';
+      expect(detail(variable(big))).toContain(same);
+      const json = { 'envs/prod.tfvars': '', 'envs/prod.tfvars.json': `{"size": ${big}}` };
+      expect(detail(variable(big), json)).toContain('envs/prod.tfvars.json');
+      expect(detail(variable('1'), { 'terraform.tfvars': `size = ${big}\n` })).toContain(
+        'in terraform.tfvars may have',
+      );
+      // The state shows that these were not used.
+      expect(detail(variable(big), { 'envs/prod.tfvars': '' })).toBeUndefined();
+      const map = (type: string) => `{ web = { type = ${type} }, db = { type = ${big} } }`;
+      const sizes = (type: string) =>
+        run({
+          'main.tf': variable(map(big), 'sizes') + web('var.sizes["web"].type'),
+          'prod.tfvars': `sizes = ${map(type)}\n`,
+        });
+      expect(codes(sizes(big))).toEqual(['untraceable-expression']);
+      expect(sizes(small).plans).toHaveLength(1);
     });
 
     it('does not where that would not explain anything', () => {

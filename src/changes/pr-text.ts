@@ -1,5 +1,5 @@
-import type { Change, Guard, Recommendation } from '../core/types.js';
-import { totalSaving, usd } from '../core/values.js';
+import type { Change, Guard, Recommendation, TraceHop } from '../core/types.js';
+import { splitTrail, totalSaving, usd } from '../core/values.js';
 import type { ConsumerSearch } from '../terraform/find-consumers.js';
 import { replacesOnlyFigures } from './proposal.js';
 
@@ -125,6 +125,12 @@ function guardLine(guard: Guard): string {
   return `- ${METRIC_LABELS[guard.metric]} ${guard.breachWhen} ${limit} for ${points}`;
 }
 
+function trailList(trail: TraceHop[]): string {
+  return trail
+    .map((hop, index) => `${index + 1}. ${code(`${hop.file}:${hop.line}`)} ${text(hop.description)}`)
+    .join('\n');
+}
+
 function unique(lines: string[]): string[] {
   return [...new Set(lines)];
 }
@@ -140,6 +146,8 @@ export function renderChangePr(change: Change): PrText {
   const declined = change.recommendations.some(({ changes }) => replacesOnlyFigures(changes))
     ? 'lowering these attributes of these resources again, to any figure'
     : 'this size for these resources again';
+
+  const trails = splitTrail(change.plan.trail);
 
   const sections = [
     '## What changes',
@@ -170,9 +178,9 @@ export function renderChangePr(change: Change): PrText {
       ),
     ]),
     '## Where the value is set',
-    change.plan.trail
-      .map((hop, index) => `${index + 1}. ${code(`${hop.file}:${hop.line}`)} ${text(hop.description)}`)
-      .join('\n'),
+    // Text in between, or Markdown would make one list of them.
+    trails.slice(0, MAX_RESOURCES).map(trailList).join('\n\nand\n\n'),
+    ...(trails.length > MAX_RESOURCES ? [`and ${trails.length - MAX_RESOURCES} more`] : []),
     ...(caveats.length > 0 ? ['## Before you merge', caveats.join('\n')] : []),
     '## After you merge',
     'Terratrim never applies Terraform. Once your own pipeline has applied this change, it watches the affected resources and opens a revert pull request if it sees:',

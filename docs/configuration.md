@@ -39,9 +39,13 @@ variables of the root module but are not in `varFiles`, it says so in the scan a
 `varFiles`, or the only one, for the file of the environment, and gives no such warning for edits there.
 Workspaces without such files leave no trace that it could warn about.
 
+Without any `varFiles`, an edit of a value that such a file sets to the same is refused, because it would have no effect if you deploy
+with that file.
+
 ## What is read from the repository
 
-Every `.tf`, `.tofu` and `.tfvars` file and their `.json` forms, also outside `rootDir`, to notice modules that others share.
+Every `.tf`, `.tofu` and `.tfvars` file and their `.json` forms, also outside `rootDir`, to notice modules that others share. For the same
+reason the `source` of modules in the `.hcl` files of Terragrunt and Terraform Stacks. Their other settings are not used.
 
 - A file over 1 MiB or not in UTF-8 is skipped. Only what depends on it is refused: its module, the variables it may set, and edits
   in shared modules that it may call.
@@ -53,7 +57,7 @@ Every `.tf`, `.tofu` and `.tfvars` file and their `.json` forms, also outside `r
 They are read from the environment only. A credential in `terratrim.json` is rejected.
 
 - **GitHub:** `GITHUB_TOKEN`, or `GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID` and `GITHUB_APP_PRIVATE_KEY_FILE` (or
-  `GITHUB_APP_PRIVATE_KEY`). It needs to read and write repository contents and pull requests.
+  `GITHUB_APP_PRIVATE_KEY`). It needs to read and write repository contents and pull requests. In a dry run it only reads.
 - **API token, optional:** `TERRATRIM_API_TOKEN`, at least 32 characters. See [HTTP](#http).
 - **Webhook, optional:** `TERRATRIM_WEBHOOK_URL` and `TERRATRIM_WEBHOOK_SECRET`. See [Notifications](#notifications).
 - **AWS:** the usual SDK sources. [iam-policy.json](iam-policy.json) lists every permission, all of them read-only. Replace

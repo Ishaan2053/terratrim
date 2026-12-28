@@ -135,13 +135,17 @@ describe('a root module that is not there', () => {
     checkRootModule({ files: fileSet(Object.entries(files), details), rootDir, varFiles });
 
   it('is a mistake in the configuration, not a refusal', () => {
-    expect(() => check({ 'main.tf': '' }, 'nope')).toThrow('No Terraform files in nope. Check --root / rootDir');
-    expect(() => check({ 'live/x.tfvars': '' }, 'live')).toThrow(/No Terraform files in live/);
+    expect(() => check({ 'main.tf': '' }, 'nope')).toThrow(
+      'No Terraform files in the root module "nope". Check --root / rootDir',
+    );
+    expect(() => check({ 'live/x.tfvars': '' }, 'live')).toThrow(/No Terraform files in the root module "live"/);
     expect(() => check({ 'main.tf': '' }, '.', ['nope.tfvars'])).toThrow(/Var file nope\.tfvars was not found/);
     expect(() => check({ 'v2/main.tf': '' }, 'live', [], unread({ live: link('v2') }))).toThrow(
       /live is a symbolic link/,
     );
-    expect(() => run({ 'main.tf': web(big) }, { rootDir: 'nope' })).toThrow(/No Terraform files in nope/);
+    expect(() => run({ 'main.tf': web(big) }, { rootDir: 'nope' })).toThrow(
+      /No Terraform files in the root module "nope"/,
+    );
   });
 
   it('accepts files that lead to a more precise refusal', () => {

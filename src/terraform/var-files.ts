@@ -51,9 +51,13 @@ export function unlistedVarFiles(modules: ModuleReader, source: Source): Map<str
   return found;
 }
 
+/** The unlisted var files that set `variable`. */
+export function varFilesSetting(modules: ModuleReader, source: Source, variable: string): string[] {
+  return [...unlistedVarFiles(modules, source)].filter(([, names]) => names.has(variable)).map(([path]) => path);
+}
+
 /** For a refusal that a missing `--var-file` would explain. Empty if none would. */
-export function varFileHint(modules: ModuleReader, source: Source, variable: string): string {
-  const paths = [...unlistedVarFiles(modules, source)].filter(([, names]) => names.has(variable)).map(([path]) => path);
+export function varFileHint(paths: string[]): string {
   if (paths.length === 0) return '';
   return `It is set in ${list(paths)}. Pass the one you deploy with as --var-file / varFiles`;
 }

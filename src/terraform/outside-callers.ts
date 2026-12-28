@@ -10,6 +10,10 @@ export function rejectOutsideUse(config: Configuration, holder: Holder): void {
       `${holder.file} is a symbolic link, and an edit would reach whatever else uses it`,
     );
   }
+  const read = config.fileReads.of(holder.file);
+  if (read !== null) {
+    throw new Refused('shared-source', `${read} may read ${holder.file} as a file, and would notice any edit`);
+  }
   if (holder.kind === 'tfvars') {
     rejectLinks(config, holder.file, []);
     rejectOtherRoots(config, holder);
@@ -32,8 +36,7 @@ function rejectOutsideCallers(config: Configuration, dir: string, reaching: Read
   }
   const [unknown] = config.calls.unknown;
   if (unknown !== undefined && dir !== config.root.dir) {
-    const reason = config.modules.unread.get(unknown)?.reason;
-    throw new Refused('shared-source', `${unknown} may also use ${dir}: it is ${reason} and is not read`);
+    throw new Refused('shared-source', `${unknown}, so it may also use ${dir}`);
   }
 }
 
@@ -54,14 +57,22 @@ function rejectLinks(config: Configuration, file: string, reaching: Iterable<str
  * A var file that lies outside our root is probably shared. The repository does not say with whom, so every directory
  * counts that could be a root and declares the variable. Modules never read var files, however they name their variables.
  */
-function rejectOtherRoots(config: Configuration, { file, name }: Holder): void {
-  if (isWithin(file, config.root.dir)) return;
-  for (const dir of config.modules.pathsByDir.keys()) {
-    if (isOurs(config, dir) || config.calls.isCalled(dir)) continue;
-    if (mayDeclare(config, dir, name)) {
-      throw new Refused('shared-source', `${file} may also set var.${name} of ${dir}, which is not tracked`);
-    }
+function rejectOtherRoots(config: Configuration, holder: Holder): void {
+  if (isWithin(holder.file, config.root.dir)) return;
+  const [dir] = otherRootsWith(config, holder);
+  if (dir !== undefined) {
+    throw new Refused(
+      'shared-source',
+      `${holder.file} may also set var.${holder.name} of ${dir}, which is not tracked`,
+    );
   }
+}
+
+/** Directories that could be another root and declare the variable that `holder` sets. */
+export function otherRootsWith(config: Configuration, { name }: Holder): string[] {
+  return [...config.modules.pathsByDir.keys()].filter(
+    (dir) => !isOurs(config, dir) && !config.calls.isCalled(dir) && mayDeclare(config, dir, name),
+  );
 }
 
 function mayDeclare({ modules }: Configuration, dir: string, variable: string): boolean {

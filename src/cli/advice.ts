@@ -15,10 +15,11 @@ export const ADVICE: Record<RefusalCode, string> = {
   'unknown-type': 'Size it by hand. The price catalog or the state lacks what a rule needs.',
   'no-saving': 'Nothing. If the saving is only too small for you to see, lower minMonthlySavingUsd.',
   'untraceable-expression':
-    'Set the value with a plain literal, directly or through variables, locals, maps and local modules. Or change it by hand.',
+    'If the message does not say what to do, set the value with a plain literal, directly or through variables, locals, maps and local modules. Or change it by hand.',
   'remote-module': 'Change the size where the module is maintained, or through an argument in your own code, by hand.',
   'ignored-by-lifecycle': 'Remove the attribute from ignore_changes if Terraform should manage it again.',
   drift: 'Run terraform plan, and bring source and state together before changing the size.',
-  'shared-source': 'Give this resource a variable or local of its own, so that it can change alone.',
+  'shared-source':
+    'Look at the place in the message. A map entry should be read with a fixed key, such as var.sizes["web"]. Otherwise give this resource a variable or local of its own, so that it can change alone.',
   'parse-error': 'Run terraform validate, and fix the file it names.',
 };

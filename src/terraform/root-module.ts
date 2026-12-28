@@ -17,8 +17,10 @@ export function checkRootModule(source: Source): void {
   const root = cleanDir(source.rootDir);
   if (modules.moduleFiles(root).length === 0) {
     const link = modules.linkAbove(root);
-    const problem = link ? `${link} is a symbolic link and is not followed` : `No Terraform files in ${root}`;
-    throw new RootModuleError(`${problem}. Check --root / rootDir`);
+    const problem = link
+      ? `${link} is a symbolic link and is not followed`
+      : `No Terraform files in the root module "${root}"`;
+    throw new RootModuleError(`${problem}. Check --root / rootDir, and that this is your Terraform repository`);
   }
   const varFiles = attempt(() => varFilePaths(modules, source));
   if (varFiles instanceof Refused) throw new RootModuleError(`${varFiles.message}. Check --var-file / varFiles`);

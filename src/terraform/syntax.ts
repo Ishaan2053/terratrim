@@ -37,6 +37,12 @@ export function attributeOf(block: Block, name: string): Attribute | undefined {
   return block.body.attributes.find((attribute) => attribute.name === name);
 }
 
+/** What references call a block: `aws_instance.web`, `data.aws_ami.x`, `var.size`. */
+export function nameOf({ type, labels }: Block): string {
+  const prefix = type === 'resource' ? [] : [type === 'variable' ? 'var' : type];
+  return [...prefix, ...labels].join('.');
+}
+
 export function cleanDir(dir: string): string {
   return posix.normalize(dir || '.').replace(/(?<=.)\/$/, '');
 }

@@ -13,12 +13,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
+- `scan`, `explain` and pull requests list where a value is set for each resource on its own. In the API, `start` marks where the next
+  list begins. Before, resources that share a value looked like one chain.
+- Clearer messages for a missing root module, a shared value that cannot be followed and gp2 volumes whose type is set elsewhere.
 - Pull requests that edit the same or adjacent lines, such as two entries of one map, are opened one after the other. Before, merging
   one left the others with a conflict. The status page and the API say what a proposal waits for, a neighbour or the
   limit, and one that waits for a neighbour takes no place under `maxOpenPrs`.
 
 ### Fixed
 
+- These are refused now. Before, an edit could change more than the pull request said:
+  - a module that is also called with a source that is not a plain string, with backslashes, by a GitHub archive or by another name of the
+    base branch, or from Terragrunt or Terraform Stacks;
+  - an instance whose `public_ip`, `public_dns` or `cpu_options` something reads;
+  - a resource that a data source waits for, which Terraform then reads only during the apply;
+  - a resource with an `action_trigger` that runs on updates;
+  - a file that `filesha1`, `fileset` or a similar function may read.
+- An edit is refused if a `.tfvars` file that is not in `varFiles` sets the same value, because it could have no effect.
+- A pull request that edits a configured var file names other roots below the root module that could load it too.
 - A resource is no longer changed while something else reads its size through a key with a bracket in it, as in
   `aws_ebs_volume.data["a].b"].size`. Before, such a reader could be missed.
 - The same goes for a reader that uses the longer name, as in `resource.aws_ebs_volume.data.size`.

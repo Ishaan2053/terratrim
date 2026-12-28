@@ -1,5 +1,6 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these are HCL templates
 import { describe, expect, it } from 'vitest';
+import { splitTrail } from '../../src/core/values.js';
 import { indexSuffix, instanceKeys } from '../../src/terraform/addresses.js';
 import { planRevert } from '../../src/terraform/edit.js';
 import { big, codes, recommend, resource, run, small, variable, web } from './planning.js';
@@ -343,4 +344,16 @@ describe('reading and writing keys', () => {
     expect(indexSuffix('\b\f"${')).toBe('["\\u0008\\u000c\\"$${"]');
     expect(indexSuffix('é \u00ad\u{e0001}\\b')).toBe('["é \\u00ad\\U000e0001\\\\b"]');
   });
+});
+
+it('gives every resource that shares a value a trail of its own', () => {
+  const text = `locals {\n  big = ${big}\n  nodes = { a = local.big, b = local.big }\n}\n`;
+  const out = run(text + web('each.value', '  for_each = local.nodes\n'), {
+    change: ['aws_instance.web["a"]', 'aws_instance.web["b"]'],
+  });
+  const trails = splitTrail(out.plans[0]!.plan.trail).map((trail) => trail.slice(-2).map((hop) => hop.description));
+  expect(trails).toEqual([
+    ['local.nodes["a"]', 'local.big'],
+    ['local.nodes["b"]', 'local.big'],
+  ]);
 });

@@ -2,13 +2,13 @@ import { attempt, Refused } from '../core/refused.js';
 import type { AttributeChange, ManagedResource, Recommendation, SourceEdit, TraceHop } from '../core/types.js';
 import type { Attribute, HclFile } from '../hcl/ast.js';
 import { blockName, type InstanceKeys, instanceKeys, keyOf, list, overlap } from './addresses.js';
-import { type Configuration, findPlace, type Holder, type Place } from './configuration.js';
+import { Configuration, findPlace, type Holder, type Place } from './configuration.js';
 import { consumersOf } from './consumers.js';
 import { type Literal, resolve } from './follow.js';
 import { render, sameValue } from './literals.js';
 import { nestedBlock, sourceName } from './root-volume.js';
 import { at, attributeOf } from './syntax.js';
-import { varFileHint } from './var-files.js';
+import { varFileHint, varFilesSetting } from './var-files.js';
 
 export interface Insertion {
   file: string;
@@ -21,7 +21,8 @@ export interface Draft {
   recommendation: Recommendation;
   edits: SourceEdit[];
   insertions: Insertion[];
-  hops: TraceHop[];
+  /** One for each attribute that is followed. */
+  trails: TraceHop[][];
   /** The places in source that are edited. */
   holders: Holder[];
   /** Everything that changes with these edits, including the resource itself. */
@@ -39,6 +40,7 @@ export class Drafter {
   private readonly described: ReadonlyMap<string, { instance: ManagedResource; keys: InstanceKeys }[]>;
   private readonly recommendations: Map<string, Recommendation>;
   private readonly fed = new Map<string, Fed[] | Refused>();
+  private readonly withVarFile = new Map<string, Configuration>();
 
   constructor(
     private readonly config: Configuration,
@@ -60,7 +62,7 @@ export class Drafter {
       changes.map((change) => change.attribute),
     );
 
-    const draft: Draft = { recommendation, edits: [], insertions: [], hops: [], holders: [], affected: [] };
+    const draft: Draft = { recommendation, edits: [], insertions: [], trails: [], holders: [], affected: [] };
     const missing: AttributeChange[] = [];
     let anchor: Attribute | null = null;
     for (const change of changes) {
@@ -77,12 +79,13 @@ export class Drafter {
         continue;
       }
       const literal = resolve(this.config, place, attribute);
-      draft.hops.push(...literal.hops);
+      draft.trails.push(literal.hops);
       if (change.from !== null && !anchor && literal.hops.length === 1) anchor = attribute;
       if (!this.needsEdit(resource, change, literal)) continue;
       const { start, end } = literal.value.range;
       draft.edits.push({ file: literal.file.path, start, end, replacement: render(change.to, literal.value.kind) });
       this.follow(draft, literal.holder, change);
+      this.rejectOverridden(resource, name, literal);
     }
 
     if (missing.length > 0) {
@@ -91,7 +94,7 @@ export class Drafter {
       if (!anchor) {
         throw new Refused(
           'untraceable-expression',
-          `${names} would have to be added at ${at(file, block)}, but the value it belongs with is set elsewhere`,
+          `${names} must be set too, but ${at(file, block)} does not have them and takes the rest from elsewhere. Set them there from the same place, for example ${added[0]!.name} = each.value.${added[0]!.name}, with null in the map`,
         );
       }
       const attributes = added.map(({ change, name }) => ({ name, value: render(change.to, 'null') }));
@@ -183,6 +186,32 @@ export class Drafter {
     draft.affected.push(...affected);
   }
 
+  /**
+   * Someone who forgets a var file gets an edit without any effect, if the file sets the same value as the default. With
+   * another value the state would not match, so the file must belong to another environment.
+   */
+  private rejectOverridden(resource: ManagedResource, attribute: string, { holder, value }: Literal): void {
+    const { modules, source } = this.config;
+    if (source.varFiles.length > 0 || !this.config.isShared(holder)) return;
+    const same = varFilesSetting(modules, source, holder.name).filter((path) => {
+      const other = this.withVarFile.get(path) ?? new Configuration({ ...source, varFiles: [path] }, modules);
+      this.withVarFile.set(path, other);
+      const set = attempt(() => {
+        const place = findPlace(other, resource);
+        return resolve(other, place, attributeOf(place.node, attribute)!).value;
+      });
+      return (
+        set instanceof Refused || (set.kind !== 'null' && value.kind !== 'null' && sameValue(set.value, value.value))
+      );
+    });
+    if (same.length > 0) {
+      throw new Refused(
+        'untraceable-expression',
+        `The edit of var.${holder.name} in ${holder.file} may have no effect. ${varFileHint(same)}`,
+      );
+    }
+  }
+
   private needsEdit(resource: ManagedResource, change: AttributeChange, literal: Literal): boolean {
     const source = literal.value.kind === 'null' ? null : literal.value.value;
     const state = resource.attributes[change.attribute];
@@ -195,7 +224,9 @@ export class Drafter {
       return true;
     }
     const { holder } = literal;
-    const hint = this.config.isShared(holder) ? varFileHint(this.config.modules, this.config.source, holder.name) : '';
+    const hint = this.config.isShared(holder)
+      ? varFileHint(varFilesSetting(this.config.modules, this.config.source, holder.name))
+      : '';
     throw new Refused(
       'drift',
       `${change.attribute} is ${source} at ${at(literal.file, literal.value)} but ${state ?? change.from ?? 'unset'} in state${hint && `. var.${holder.name}: ${hint}`}`,

@@ -1,5 +1,5 @@
 import type { AttributeChange, Evidence, Refusal, TraceHop } from '../core/types.js';
-import { usd } from '../core/values.js';
+import { splitTrail, usd } from '../core/values.js';
 import { indent, type Paint, paintDiff, printable, wrap } from '../text/terminal.js';
 import { evidenceText } from './scan-report.js';
 
@@ -48,9 +48,11 @@ export function renderExplanation(explanation: Explanation, paint: Paint, width:
   section(
     'Where the value is set',
     trail.length > 0
-      ? trail.map(({ file, line, description }, index) => `${index + 1}. ${file}:${line} ${description}`)
+      ? splitTrail(trail).flatMap((steps) =>
+          steps.map(({ file, line, description }, index) => `${index + 1}. ${file}:${line} ${description}`),
+        )
       : sourceProblem
-        ? [sourceProblem]
+        ? [`Could not be traced: ${sourceProblem}`]
         : [],
   );
   section('Changes together with', changesTogetherWith);

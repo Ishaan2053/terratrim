@@ -5,7 +5,7 @@ import { type ChangeState, TERMINAL_STATES } from '../core/lifecycle.js';
 import { CHANGE_STORE, type ChangeStore } from '../core/ports.js';
 import { DAY_MS, HOUR_MS } from '../core/time.js';
 import type { Change, MetricName, Refusal } from '../core/types.js';
-import { totalSaving, usd } from '../core/values.js';
+import { splitTrail, totalSaving, trailText, usd } from '../core/values.js';
 import { unifiedDiff } from '../text/diff.js';
 import { indent, type Paint, paintDiff, wrap } from '../text/terminal.js';
 import { DemoLog, DemoModule } from './demo.module.js';
@@ -155,11 +155,12 @@ function refusalLines({ address, code, detail }: Refusal, paint: Paint): string 
 
 function pullRequest(change: Change, world: SimWorld, number: number, paint: Paint): string {
   const { request } = world.repo.pull(number);
-  const trail = change.plan.trail.map(({ file, line, description }) => `${description} (${file}:${line})`);
   return [
     '',
     `  ${paint('cyan', `#${number}`)} ${paint('bold', request.title)}`,
-    `     ${paint('dim', wrap(`traced: ${trail.join(' <- ')}`, WIDTH, '     '))}`,
+    ...splitTrail(change.plan.trail).map(
+      (trail) => `     ${paint('dim', wrap(`traced: ${trailText(trail)}`, WIDTH, '     '))}`,
+    ),
     ...(change.plan.affected.length > 1 ? [`     changes together: ${change.plan.affected.join(', ')}`] : []),
     indent(diffOf(world, number, paint), '    '),
   ].join('\n');

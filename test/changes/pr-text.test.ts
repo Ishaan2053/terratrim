@@ -84,6 +84,15 @@ describe('renderChangePr', () => {
   });
 });
 
+it('lists where each value is set on its own', () => {
+  const several = change();
+  const hop = (line: number, description: string) => ({ file: 'main.tf', line, description });
+  several.plan.trail = [hop(1, 'a'), hop(9, 'big'), { ...hop(2, 'b'), start: true }, hop(9, 'big')];
+  expect(renderChangePr(several).body).toContain(
+    '1. `main.tf:1` a\n2. `main.tf:9` big\n\nand\n\n1. `main.tf:2` b\n2. `main.tf:9` big',
+  );
+});
+
 describe('untrusted names', () => {
   const render = (address: string) => [renderChangePr(named(address)), renderRevertPr(named(address))];
 

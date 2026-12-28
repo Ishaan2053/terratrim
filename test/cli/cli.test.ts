@@ -152,8 +152,8 @@ describe('scan', { timeout: 30_000 }, () => {
   });
 
   it.each([
-    [['--root', 'nope'], /No Terraform files in nope.*--root/],
-    [['--dir', '../../docs'], /No Terraform files in \.\. Check --root/],
+    [['--root', 'nope'], /No Terraform files in the root module "nope".*--root/],
+    [['--dir', '../../docs'], /No Terraform files in the root module "\."\. Check --root/],
     [['--var-file', 'nope.tfvars'], /Var file nope\.tfvars was not found.*--var-file/],
   ])('fails on a wrong %j instead of finding no savings', async (flags, message) => {
     const { code, out, err } = await run([...SCAN, ...flags]);

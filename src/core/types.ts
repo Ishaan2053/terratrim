@@ -162,6 +162,8 @@ export interface TraceHop {
   line: number;
   /** e.g. `module.api → var.instance_type`. */
   description: string;
+  /** Another attribute or resource starts here, whose value is followed from the beginning. */
+  start?: true;
 }
 
 export interface PlannedEdit {

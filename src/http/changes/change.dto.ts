@@ -67,7 +67,14 @@ export const changeDetailSchema = changeSummarySchema
     baseCommit: z.string(),
     mergeCommit: z.string().nullable(),
     trail: z
-      .array(z.object({ file: z.string(), line: z.int(), description: z.string() }))
+      .array(
+        z.object({
+          file: z.string(),
+          line: z.int(),
+          description: z.string(),
+          start: z.literal(true).exactOptional().describe('The trail of another attribute or resource starts here'),
+        }),
+      )
       .describe('From the attribute of the resource to the literal that sets it'),
     evidence: z.array(
       z.object({

@@ -1,17 +1,26 @@
 import type { FileSet, UnreadFile } from '../core/types.js';
 
+/** Copies of modules that Terraform and Terragrunt make. */
+export const CACHES = ['.terraform', '.terragrunt-cache'];
+
 /**
  * Files that can affect a Terraform configuration. Some of them (`*.tf.json`, `*.tfvars.json`, `*.tofu`) are never
- * edited or parsed, but the tracer must see that they exist, because they can override what it reads elsewhere.
+ * edited or traced, but the tracer must see that they exist, because they can override what it reads elsewhere.
  * Terraform ignores hidden files such as macOS's `._main.tf`, but not hidden var files.
  */
 export function isTerraformPath(path: string): boolean {
-  return /(\.tfvars|(^|\/)[^./][^/]*\.(tf|tofu))(\.json)?$/.test(path) && !path.split('/').includes('.terraform');
+  if (path.split('/').some((name) => CACHES.includes(name))) return false;
+  return /(\.tfvars|(^|\/)[^./][^/]*\.(tf|tofu))(\.json)?$/.test(path) || isWrapperPath(path);
+}
+
+/** Terragrunt and Terraform Stacks deploy modules from files of their own. Tests deploy nothing that lasts. */
+export function isWrapperPath(path: string): boolean {
+  return /(^|\/)[^./][^/]*\.hcl$/.test(path) && !/\.(tftest|tfmock|pkr)\.hcl$/.test(path);
 }
 
 /** The ones that configure a module, as opposed to setting variables. */
 export function isModuleFile(path: string): boolean {
-  return isTerraformPath(path) && !/\.tfvars(\.json)?$/.test(path);
+  return isTerraformPath(path) && !isWrapperPath(path) && !/\.tfvars(\.json)?$/.test(path);
 }
 
 /** Whether `path` is `dir` or lies below it. */

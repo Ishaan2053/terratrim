@@ -374,6 +374,69 @@ export const handwritten: Record<string, Files> = {
   'attributes that are added': {
     [main]: volume('v', '10', '  type              = "gp2"\n'),
   },
+  'module sources that are not plain strings': {
+    ...withModule(
+      [
+        'variable "src_X" {\n  const   = true\n  default = "../modules/m_X"\n}\n',
+        `${call('refuse_a', MODULE)}module "keep_b_X" {\n  source = var.src_X\n}\n`,
+      ].join(''),
+      sized('default = 10'),
+    ),
+  },
+  'module sources that are written in another way': withModule(
+    [
+      'module "wrapped_X" {\n  source = ("../modules/m_X")\n}\n',
+      'module "template_X" {\n  source = "${"../modules/m_X"}"\n}\n',
+      'module "backslash_X" {\n  source = "..\\\\modules\\\\m_X"\n}\n',
+    ].join(''),
+    sized('default = 10'),
+  ),
+  // Terraform only shows the harm of the next three when it updates resources, and here it creates them.
+  'attributes that change with the size': {
+    [main]: [
+      instance('refuse', '"m5.xlarge"') + instance('other', '"m5.xlarge"'),
+      'output "a_X" {\n  value = aws_instance.refuse_X.public_ip\n}\n',
+      'output "b_X" {\n  value = aws_instance.other_X.private_ip\n}\n',
+    ].join(''),
+  },
+  'data sources that wait for the resource': {
+    ...withModule(
+      [
+        `${volume('refuse_a', '10')}data "aws_arn" "a_X" {\n  arn = aws_ebs_volume.refuse_a_X.arn\n}\n`,
+        volume('refuse_b', '11') + call('b', MODULE, 'depends_on = [local.b_X]'),
+        locals('b_X = aws_ebs_volume.refuse_b_X.id'),
+        `${volume('other', '12')}data "aws_arn" "c_X" {\n  arn = local.c_X\n}\n`,
+        locals('c_X = aws_ebs_volume.other_X.arn'),
+      ].join(''),
+      'data "aws_arn" "m_X" {\n  arn = "arn:aws:s3:::x"\n}\n',
+    ),
+  },
+  'actions that run after an update': {
+    [main]: [
+      'action "aws_lambda_invoke" "x_X" {\n  config {\n    function_name = "f"\n    payload       = "{}"\n  }\n}\n',
+      ...['update', 'create'].map((event) =>
+        volume(
+          event === 'update' ? 'refuse' : 'other',
+          '10',
+          `  lifecycle {\n    action_trigger {\n      events  = [after_${event}]\n      actions = [action.aws_lambda_invoke.x_X]\n    }\n  }\n`,
+        ),
+      ),
+    ].join(''),
+  },
+  'a hash of the edited file': withModule(
+    call('m', MODULE),
+    `${volume('refuse', '10')}resource "terraform_data" "h_X" {\n  triggers_replace = filesha1("\${path.module}/main.tf")\n}\n`,
+  ),
+  'hashes of other files': {
+    'modules/m_X/app/run.sh': 'true\n',
+    ...withModule(
+      call('m', MODULE),
+      [
+        volume('v', '10'),
+        'resource "terraform_data" "h_X" {\n  triggers_replace = [filesha1("${path.module}/app/run.sh"), fileset("${path.module}/app", "**")]\n}\n',
+      ].join(''),
+    ),
+  },
   'Windows line endings': withModule(call('m', MODULE), `\uFEFF${sized('default = 10')}`.replaceAll('\n', '\r\n')),
 };
 

@@ -158,8 +158,22 @@ It is refused when the extra IOPS and throughput cost more than the lower storag
 
 Without a throughput in the source, AWS may provision that of the gp2 volume, up to 250 MiB/s, and bill what exceeds 125. The user guide says
 so [14], but the API reference gives 125 as the default [10]. Writing it makes the difference irrelevant.
-So a module that takes the volume type from a variable must also set `iops` and `throughput`, for example from variables that default to
-`null`. Otherwise there is no safe place to add them, and the volume is refused.
+So a volume that takes its type from a variable or a map must also set `iops` and `throughput` from there. They can be `null`. Otherwise
+there is no safe place to add them, and the volume is refused. With a map:
+
+```hcl
+locals {
+  volumes = { logs = { type = "gp2", iops = null, throughput = null } }
+}
+
+resource "aws_ebs_volume" "data" {
+  for_each   = local.volumes
+  type       = each.value.type
+  iops       = each.value.iops
+  throughput = each.value.throughput
+  # ...
+}
+```
 
 ### Root volumes
 

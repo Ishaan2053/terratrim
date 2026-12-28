@@ -1,5 +1,6 @@
 import { attempt, Refused } from '../core/refused.js';
 import type { ManagedResource, PlannedEdit, Recommendation, Refusal, SourceEdit, TraceHop } from '../core/types.js';
+import { joinTrails } from '../core/values.js';
 import { compare, keyOf, list } from './addresses.js';
 import { caveatsFor } from './caveats.js';
 import { Configuration, findPlace } from './configuration.js';
@@ -129,7 +130,7 @@ function groupDrafts(drafts: Draft[]): Draft[][] {
 function combine(config: Configuration, input: PlanInput, group: Draft[]): PlannedEdit {
   const edits = new Map<string, SourceEdit>();
   const insertions = new Map<string, Insertion>();
-  const trail = new Map<string, TraceHop>();
+  const trails = new Map<string, TraceHop[]>();
   for (const draft of group) {
     for (const edit of draft.edits) {
       const other = edits.get(placeOf(edit));
@@ -140,11 +141,11 @@ function combine(config: Configuration, input: PlanInput, group: Draft[]): Plann
       edits.set(placeOf(edit), edit);
     }
     for (const insertion of draft.insertions) insertions.set(`${insertion.file}:${insertion.after}`, insertion);
-    for (const step of draft.hops) trail.set(JSON.stringify(step), step);
+    for (const trail of draft.trails) trails.set(JSON.stringify(trail), trail);
   }
   const plan: PlannedEdit = {
     edits: [...edits.values()].sort((a, b) => compare(a.file, b.file) || a.start - b.start),
-    trail: [...trail.values()],
+    trail: joinTrails([...trails.values()]),
     affected: [...new Set(group.flatMap((draft) => draft.affected.map((r) => r.address)))].sort(compare),
   };
   verify(config, input, group, plan.edits, [...insertions.values()]);

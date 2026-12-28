@@ -116,7 +116,7 @@ export class ModuleReader {
     const files = paths.filter((path) => path.endsWith('.tf')).map((path) => this.parse(path));
     if (files.length === 0) {
       const link = this.linkAbove(dir);
-      const detail = link ? `${link} is a symbolic link and is not followed` : `No Terraform files in ${dir}`;
+      const detail = link ? `${link} is a symbolic link and is not followed` : `No Terraform files in "${dir}"`;
       throw new Refused('untraceable-expression', detail);
     }
 

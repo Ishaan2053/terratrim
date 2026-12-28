@@ -1,4 +1,4 @@
-import type { Recommendation } from './types.js';
+import type { Recommendation, TraceHop } from './types.js';
 
 /** Unrounded, so that sums do not collect rounding errors. */
 export function totalSaving(recommendations: readonly Recommendation[]): number {
@@ -21,4 +21,23 @@ export function usd(amount: number): string {
 export function codeOf(error: unknown): string {
   if (!(error instanceof Error)) return 'unknown error';
   return 'code' in error && typeof error.code === 'string' ? error.code : error.name;
+}
+
+/** Several trails as one list. `splitTrail` undoes it. */
+export function joinTrails(trails: readonly TraceHop[][]): TraceHop[] {
+  return trails.flatMap((trail, i) => trail.map((hop, j) => (i > 0 && j === 0 ? { ...hop, start: true } : hop)));
+}
+
+export function splitTrail(trail: readonly TraceHop[]): TraceHop[][] {
+  const trails: TraceHop[][] = [];
+  for (const hop of trail) {
+    if (hop.start || trails.length === 0) trails.push([]);
+    trails.at(-1)!.push(hop);
+  }
+  return trails;
+}
+
+/** From the attribute to the literal, on one line. */
+export function trailText(trail: readonly TraceHop[]): string {
+  return trail.map(({ file, line, description }) => `${description} (${file}:${line})`).join(' <- ');
 }

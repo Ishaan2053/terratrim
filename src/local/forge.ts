@@ -4,9 +4,9 @@ import { isAbsolute, join, relative, sep } from 'node:path';
 import type { Forge, PullRequest } from '../core/ports.js';
 import type { FileSet, UnreadFile } from '../core/types.js';
 import { codeOf } from '../core/values.js';
-import { decodeText, fileSet, isTerraformPath, symbolicLink, tooLarge } from '../terraform/files.js';
+import { CACHES, decodeText, fileSet, isTerraformPath, symbolicLink, tooLarge } from '../terraform/files.js';
 
-const SKIPPED = new Set(['.git', '.terraform', 'node_modules']);
+const SKIPPED = new Set(['.git', 'node_modules', ...CACHES]);
 const MAX_FILE_BYTES = 1024 * 1024;
 const MAX_FILES = 2_000;
 

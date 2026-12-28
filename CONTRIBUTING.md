@@ -58,6 +58,7 @@ terraform -chdir=.tmp/shop validate
 ```sh
 docker build --tag terratrim .
 bash scripts/smoke-image.sh terratrim
+bash scripts/smoke-compose.sh   # uses the image, and needs a checkout without a .env
 ```
 
 ## Rules of the house

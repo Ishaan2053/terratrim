@@ -1,5 +1,7 @@
 import { list } from './addresses.js';
 import type { Configuration, Holder } from './configuration.js';
+import { isWithin } from './files.js';
+import { otherRootsWith } from './outside-callers.js';
 import { unlistedVarFiles } from './var-files.js';
 
 /** Hints in the repository that an edit reaches further than we can see. Too weak to refuse, too costly to keep quiet. */
@@ -10,6 +12,18 @@ export function caveatsFor(config: Configuration, holders: readonly Holder[]): s
     caveats.push(
       `Every environment deployed from this root module gets this edit. ${list(others)} also set its variables, but Terratrim was not told about them: check what they deploy.`,
     );
+  }
+  for (const holder of holders) {
+    const { kind, file, name } = holder;
+    // Terraform loads the others only in their own directory.
+    if (kind !== 'tfvars' || /(^|\/)terraform\.tfvars$|\.auto\.tfvars$/.test(file)) continue;
+    if (!isWithin(file, config.root.dir)) continue;
+    const roots = otherRootsWith(config, holder).filter((dir) => isWithin(dir, config.root.dir));
+    if (roots.length > 0) {
+      caveats.push(
+        `${list(roots)} also declares var.${name}. If it is deployed with ${file}, this edit reaches it too.`,
+      );
+    }
   }
   if (!config.source.files.repository) {
     const dirs = holders.filter(({ kind }) => kind !== 'tfvars').map(({ dir }) => dir);

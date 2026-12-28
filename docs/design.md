@@ -42,8 +42,17 @@ Other clouds, Kubernetes, reserved instances and savings plans, automatic mergin
    `null`. Every other use of the whole resource counts as reading the size.
    Of a map, only the edited entry counts. A use that certainly reads another key does not matter, a use of the whole map does.
    For `[each.key]` the keys are certain if `for_each` is an object literal with fixed keys or `toset` of plain strings.
+   Attributes that change along with the size, such as `public_ip`, count as the size.
 6. Nothing we do not track may use the edited place: other root modules that reach it through any chain of local modules or through
-   the repository's own URL, other roots that could share a var file outside our root, and symbolic links that lead to it.
+   the repository's own URL, Terragrunt and Terraform Stacks, other roots that could share a var file outside our root, and symbolic links
+   that lead to it. A module source that is not plain text could be any module, so it blocks edits in all but the root. Another root
+   below ours that could load a configured var file is only a caveat.
+   Some things react to an edit without reading the value, and are refused too:
+   - Data sources that Terraform would only read during the apply: those that refer to the resource, or wait for it through a
+     `depends_on` of their own or of a module around them. What uses them could be replaced.
+   - An `action_trigger` of the resource that runs on updates.
+   - `filesha1`, `fileset` and similar functions, and the files of `archive_file` and `local_file`, if they may read the edited file. A
+     path that is computed counts if any string in the repository ends in `.tf` or `.tfvars`.
 7. Files that exist but could not be read are known to the tracer (`FileSet.unread`), and what depends on them is refused. A linked
    file is read if its target is in the repository, but never edited through the link. Linked directories are not followed.
 8. After editing, the new files are parsed and traced again. The result must be the target value and nothing else may differ.
@@ -337,6 +346,7 @@ the merged source through the real parser and tracer.
 It cannot show that real CloudWatch data, provider behaviour or GitHub responses match our assumptions. Two tests go further:
 
 - `test/terraform/oracle.test.ts` compares the tracer and its edits with what Terraform and the AWS provider plan for new resources.
-  It does not cover updates of existing ones, `ignore_changes` or drift.
+  It does not cover updates of existing ones, `ignore_changes` or drift. For what only shows in an update, such as rule 6 on data sources
+  and actions, it checks that we refuse and not that Terraform would react.
 - `test/e2e` runs the built `serve` as real processes, against fake servers for AWS, GitHub and the webhook, and kills them at chosen
   and unplanned moments.

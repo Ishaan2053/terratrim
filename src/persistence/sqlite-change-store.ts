@@ -159,7 +159,9 @@ const planSchema: z.ZodType<PlannedEdit> = z.object({
       replacement: z.string(),
     }),
   ),
-  trail: z.array(z.object({ file: z.string(), line: z.number(), description: z.string() })),
+  trail: z.array(
+    z.object({ file: z.string(), line: z.number(), description: z.string(), start: z.literal(true).exactOptional() }),
+  ),
   affected: z.array(z.string()),
 });
 

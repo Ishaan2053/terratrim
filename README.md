@@ -42,7 +42,8 @@ npm run demo
 
 1. **Scan.** Read Terraform state, then at least 14 days of CloudWatch metrics for each resource. A rule proposes a cheaper size only
    if the observed load fits it with room to spare.
-2. **Trace.** Follow the attribute through variables, locals and modules to the literal that sets it, and edit that.
+2. **Trace.** Follow the attribute through variables, locals, maps, `for_each` and local modules to the literal that sets it, and edit
+   that. In a map, only the entry of that instance changes.
 3. **Propose.** Open a pull request with the evidence, the estimated saving and what to check before merging.
 4. **Watch.** You merge, and your own pipeline applies. Terratrim sees the new size live and compares the metrics with limits set
    beforehand, for a week by default.
@@ -72,8 +73,9 @@ Common reasons:
 | No memory metric on EC2 | CPU alone cannot justify less memory. Install the CloudWatch agent. Windows is not supported yet |
 | Less than 14 days of data, or gaps | The busy hours could be missing |
 | Burstable, autoscaled or local-disk instances | Their size means something else, or something else manages it |
-| The value comes from a conditional, function call or data source | There is no single literal that is safe to edit |
+| The value comes from a conditional, a function call such as `lookup()`, a list or a data source | There is no single literal that is safe to edit |
 | The same value also sizes a resource that should not change | Editing it would change both |
+| Something else would react to the edit: a data source, an action, a hash of the file, another configuration | The plan would hold more than the resize |
 | Source and state disagree, or `ignore_changes` covers it | The edit would not do what it says |
 
 [docs/rules.md](docs/rules.md) lists every rule, limit and refusal code. To opt a resource out, tag it `terratrim:ignore = "true"`.
@@ -90,8 +92,9 @@ npm run build   # once, in the terratrim directory
 node /path/to/terratrim/dist/main.js scan --state s3://my-bucket/shop/terraform.tfstate
 ```
 
-`--state` also takes a file, `--root` names a root module in a subdirectory, and `--help` lists the rest. With another backend, run
-`terraform state pull > terraform.tfstate` first; the file holds secrets, so do not commit it.
+If you pass `-var-file` to Terraform, pass the same files with `--var-file`. `--state` also takes a file, `--root` names a root module in a
+subdirectory, and `--help` lists the rest. With another backend, run `terraform state pull > terraform.tfstate` first; the file holds
+secrets, so do not commit it.
 
 To see why one resource would or would not be changed, with the measurements and where in the source its size is set:
 
@@ -110,18 +113,19 @@ export GITHUB_TOKEN=...
 node dist/main.js serve
 ```
 
-The token needs **Contents** and **Pull requests**, both read and write, on that one repository. A GitHub App works too. Protect
-your base branch with required reviews.
+The token needs **Contents** and **Pull requests** on that one repository. A dry run only reads; step 4 needs both read and write.
+A GitHub App works too. Protect your base branch with required reviews.
 
 **4. Turn the dry run off** with `TERRATRIM_DRY_RUN=false` when you agree with the findings. At most three pull requests are open at
-once, reverts not counted.
+once, reverts not counted. Edits on the same or adjacent lines, such as two entries of one map, are opened one after the other. The
+status page says what each finding waits for.
 
 To hear about regressions and reverts, set `TERRATRIM_WEBHOOK_URL`. It takes signed JSON or
 [Slack messages](docs/configuration.md#notifications).
 
 Without `TERRATRIM_API_TOKEN` there is no login, so keep the service on `127.0.0.1`.
 [docs/configuration.md](docs/configuration.md) has every setting, the HTTP API and its security. There is also a
-[Dockerfile](Dockerfile), which CI builds and runs, and a [compose.yaml](compose.yaml), which has not been tried yet.
+[Dockerfile](Dockerfile) and a [compose.yaml](compose.yaml). CI builds the image and starts both.
 
 ![The status page, with simulated data](docs/images/page-light.png)
 
@@ -166,12 +170,14 @@ network, as `Ec2GenerationRule` does. [docs/design.md](docs/design.md) explains 
 ## Limits
 
 - **It has never run against a live AWS account.** It is tested with a simulated account, the real AWS SDK against a fake AWS server,
-  and a fake GitHub API. CI also compares its edits with what Terraform plans for new resources, which does not contact AWS either.
+  and a fake GitHub API. CI also compares its edits with what Terraform plans when it creates the resources, which does not contact AWS
+  either. Updates of existing resources, `ignore_changes` and drift are covered only by our own tests.
 - Savings are estimates at on-demand list prices for Linux. Reserved Instances, Savings Plans and discounts are not considered.
 - `verified` means that health held up for the watch period. Nobody has checked a bill.
 - Prices cover four regions: `us-east-1`, `us-west-2`, `eu-west-1` and `ap-south-1`. Elsewhere it refuses.
 - One repository and one root module per process and database. `state` must list every state and workspace of that root module, because an
   edit reaches all of them.
+- Terragrunt and Terraform Stacks are not supported. Terratrim only notices the modules they use, and does not edit those.
 
 ## Development
 
