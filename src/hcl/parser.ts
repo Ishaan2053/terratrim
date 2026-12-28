@@ -175,12 +175,14 @@ export class Parser {
         const step = this.read();
         if (step.type === 'ident') {
           if (complete) reference?.path.push(this.slice(step));
+          reference?.steps.push(this.slice(step));
           continue;
         }
         complete = false;
         if (step.type === 'number') {
           if (this.slice(step).includes('.')) this.fail(step.start, 'chained indexes must be written like [0][1]');
-          this.number(step);
+          const value = this.number(step);
+          reference?.steps.push(this.node({ kind: 'number', value }, step.start, this.references.length));
         } else if (step.type === '*' && !attributeSplat) {
           attributeSplat = true;
         } else {
@@ -192,9 +194,11 @@ export class Parser {
         attributeSplat = false;
         if (this.accept('*')) {
           this.expect(']', '"]"', open);
+          reference?.steps.push(null);
         } else {
           this.withNewlines(false, () => {
-            this.expression();
+            const index = this.expression();
+            reference?.steps.push(index);
             this.expect(']', '"]"', open);
           });
         }
@@ -254,31 +258,39 @@ export class Parser {
     const from = this.references.length;
     const next = this.peek().type;
     if (next === '(' || next === '::') {
-      while (this.accept('::')) this.expect('ident', 'a function name');
-      this.call(this.expect('(', '"("'));
-      return this.node({ kind: 'opaque' }, token.start, from);
+      let name = this.slice(token);
+      while (this.accept('::')) name += `::${this.slice(this.expect('ident', 'a function name'))}`;
+      const args = this.args(this.expect('(', '"("'));
+      return this.node({ kind: 'opaque', call: { name, args } }, token.start, from);
     }
     const name = this.slice(token);
     if (name === 'true' || name === 'false') {
       return this.node({ kind: 'bool', value: name === 'true' }, token.start, from);
     }
     if (name === 'null') return this.node({ kind: 'null' }, token.start, from);
-    const reference = { path: [name], complete: true, range: { start: token.start, end: token.end } };
+    const reference: Reference = {
+      path: [name],
+      complete: true,
+      steps: [name],
+      range: { start: token.start, end: token.end },
+    };
     this.references.push(reference);
     return this.node({ kind: 'reference', reference }, token.start, from);
   }
 
-  private call(open: Token): void {
-    this.withNewlines(false, () => {
+  private args(open: Token): Expression[] {
+    return this.withNewlines(false, () => {
+      const args: Expression[] = [];
       while (!this.accept(')')) {
         this.notAtEnd(open);
-        this.expression();
+        args.push(this.expression());
         if (this.accept('...') || this.peek().type !== ',') {
           this.expect(')', '"," or ")"', open);
-          return;
+          break;
         }
         this.read();
       }
+      return args;
     });
   }
 

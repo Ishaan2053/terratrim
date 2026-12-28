@@ -25,22 +25,32 @@ Other clouds, Kubernetes, reserved instances and savings plans, automatic mergin
 ## Tracing rules
 
 1. Start at the resource block for a state address and follow the attribute: literal, `var.x`, `local.x`, module arguments.
-   `(x)` and `"${x}"` are read as `x`, which is how Terraform evaluates them.
+   `(x)` and `"${x}"` are read as `x`, which is how Terraform evaluates them. Fixed steps such as `.web`, `["web"]` and `[each.key]`
+   lead into object literals, and `each.value` into the one in `for_each`. Each instance, also of a module, uses the keys in its
+   own address, so it ends at the literal in its own entry, or at what that entry refers to. A map with a computed key, or with the
+   wanted key missing or twice, is refused.
 2. Variable precedence in the root module follows Terraform: `terraform.tfvars`, then `*.auto.tfvars` in name order, then
    explicitly configured var files, then the default. A configured var file is looked up from the repository root first,
    then from the root module.
-3. Every other expression is refused: conditionals, calls, templates with any other text, indexing, `each.value`, data sources.
+3. Every other expression is refused: conditionals, calls, templates with any other text, lists, sets, any other
+   index, `count.index`, data sources.
 4. The value found in source must equal the value in state. Otherwise it is drift, and refused.
 5. The edit location is then searched in reverse. Every managed resource whose value flows from it must have the same
    recommendation. Any other use of the same variable or local that cannot be followed is a refusal. So is reading the resource
    as a whole, except where only another attribute is picked from it, as in `[for i in aws_instance.web : i.id]`. That is also
    recognised through `values`, `concat`, `merge`, `tolist` and lists of instances, in template loops, and for a comparison with
    `null`. Every other use of the whole resource counts as reading the size.
+   Of a map, only the edited entry counts. A use that certainly reads another key does not matter, a use of the whole map does.
+   For `[each.key]` the keys are certain if `for_each` is an object literal with fixed keys or `toset` of plain strings.
 6. Nothing we do not track may use the edited place: other root modules that reach it through any chain of local modules or through
    the repository's own URL, other roots that could share a var file outside our root, and symbolic links that lead to it.
 7. Files that exist but could not be read are known to the tracer (`FileSet.unread`), and what depends on them is refused. A linked
    file is read if its target is in the repository, but never edited through the link. Linked directories are not followed.
 8. After editing, the new files are parsed and traced again. The result must be the target value and nothing else may differ.
+
+Git reports a conflict between edits on the same or neighbouring lines, which is where the entries of one map often are. Each
+still gets a pull request of its own, so that it can be watched and reverted alone. After one is merged, the others that are already
+open have to be rebased by hand, and hold their place in `maxOpenPrs` until then. Proposals that are not open yet are planned again.
 
 ## Safety rules
 

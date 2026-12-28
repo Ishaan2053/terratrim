@@ -48,6 +48,25 @@ describe('resources that use an edited value', () => {
     expect(search(literal, { 'main.tf': twice }, [a]).addresses).toEqual([a, 'module.b.aws_instance.web']);
   });
 
+  it('finds a map entry again, and only what reads that entry', () => {
+    const map = (web: string) =>
+      `locals {\n  sizes = {\n    web = { type = ${web} }\n    db  = { type = ${big} }\n  }\n}\n`;
+    const before = { 'main.tf': map(big) + web('each.value.type', '  for_each = local.sizes\n') };
+    const after = {
+      'main.tf': `# later\n${before['main.tf'].replace(big, '"m5.large"')}`,
+      'new.tf': other('same', 'local.sizes.web.type') + other('not', 'local.sizes.db.type'),
+      'each.tf': other('by_key', 'local.sizes[each.key].type\n  for_each = { web = 1 }'),
+    };
+    expect(search(before, after, ['aws_instance.web["web"]'])).toEqual({
+      addresses: ['aws_instance.by_key', 'aws_instance.same', 'aws_instance.web'],
+      problems: [],
+    });
+    const inline = { 'main.tf': web('each.value', `  for_each = { a = ${big} }\n`) };
+    expect(search(inline, {}, ['aws_instance.web["a"]']).addresses).toEqual(['aws_instance.web']);
+    const whole = { 'o.tf': 'output "o" {\n  value = local.sizes\n}\n' };
+    expect(search(before, whole, ['aws_instance.web["web"]']).problems).toEqual([expect.stringContaining('o.tf:2')]);
+  });
+
   it('reports what it cannot follow instead of throwing', () => {
     const before = { 'main.tf': `locals {\n  size = ${big}\n}\n${web('local.size')}` };
     const output = 'output "o" {\n  value = local.size\n}\n';
@@ -56,6 +75,10 @@ describe('resources that use an edited value', () => {
       problems: [expect.stringContaining('o.tf:2')],
     });
     expect(search(before, { 'main.tf': 'locals {{{' }).problems).toHaveLength(1);
+    const sizes = (body: string) => ({ 'main.tf': `locals {\n  sizes = { ${body} }\n}\n${web('local.sizes.web')}` });
+    expect(search(sizes(`web = ${big}`), sizes(`web = ${big}, x = local.sizes`)).problems).toEqual([
+      'Circular value at main.tf:2',
+    ]);
   });
 });
 

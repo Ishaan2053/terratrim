@@ -1,9 +1,10 @@
-import { Refused } from '../core/refused.js';
+import { attempt, Refused } from '../core/refused.js';
 import type { AttributeChange, ManagedResource, Recommendation, SourceEdit, TraceHop } from '../core/types.js';
 import type { Attribute, HclFile } from '../hcl/ast.js';
-import { blockName, keyOf, list } from './addresses.js';
-import { type Configuration, findPlace, type Holder, type Literal, type Place } from './configuration.js';
+import { blockName, type InstanceKeys, instanceKeys, keyOf, list, overlap } from './addresses.js';
+import { type Configuration, findPlace, type Holder, type Place } from './configuration.js';
 import { consumersOf } from './consumers.js';
+import { type Literal, resolve } from './follow.js';
 import { render, sameValue } from './literals.js';
 import { nestedBlock, sourceName } from './root-volume.js';
 import { at, attributeOf } from './syntax.js';
@@ -27,10 +28,17 @@ export interface Draft {
   affected: ManagedResource[];
 }
 
+/** Instances that get `attribute` from an edited place. */
+interface Fed {
+  attribute: string;
+  instances: ManagedResource[];
+}
+
 export class Drafter {
   /** By block name without the nested part. Only the exact block matters, and there can be thousands of others. */
-  private readonly described: ReadonlyMap<string, ManagedResource[]>;
+  private readonly described: ReadonlyMap<string, { instance: ManagedResource; keys: InstanceKeys }[]>;
   private readonly recommendations: Map<string, Recommendation>;
+  private readonly fed = new Map<string, Fed[] | Refused>();
 
   constructor(
     private readonly config: Configuration,
@@ -38,7 +46,8 @@ export class Drafter {
     recommendations: Recommendation[],
   ) {
     const known = new Map([...resources, ...recommendations.map((x) => x.resource)].map((r) => [keyOf(r), r]));
-    this.described = Map.groupBy(known.values(), (r) => blockName(r.modulePath, r.type, r.name, null));
+    const instances = [...known.values()].map((instance) => ({ instance, keys: instanceKeys(instance) }));
+    this.described = Map.groupBy(instances, ({ instance: r }) => blockName(r.modulePath, r.type, r.name, null));
     this.recommendations = new Map(recommendations.map((r) => [keyOf(r.resource), r]));
   }
 
@@ -67,9 +76,9 @@ export class Drafter {
         }
         continue;
       }
-      const literal = this.config.resolve(place, attribute);
+      const literal = resolve(this.config, place, attribute);
       draft.hops.push(...literal.hops);
-      if (change.from !== null && !anchor && literal.holder.kind === 'attribute') anchor = attribute;
+      if (change.from !== null && !anchor && literal.hops.length === 1) anchor = attribute;
       if (!this.needsEdit(resource, change, literal)) continue;
       const { start, end } = literal.value.range;
       draft.edits.push({ file: literal.file.path, start, end, replacement: render(change.to, literal.value.kind) });
@@ -91,7 +100,7 @@ export class Drafter {
         const { type, name } = resource;
         this.follow(
           draft,
-          { kind: 'attribute', file: file.path, dir: scope.dir, type, name, nested, attribute },
+          { kind: 'attribute', file: file.path, dir: scope.dir, type, name, nested, attribute, path: [] },
           change,
         );
       }
@@ -121,25 +130,43 @@ export class Drafter {
     draft.insertions.push({ file: file.path, after: anchor.nameRange.start, attributes });
   }
 
-  /** Requires everything fed by `holder` to want the same change, and records it as affected. */
-  private follow(draft: Draft, holder: Holder, change: AttributeChange): void {
-    draft.holders.push(holder);
-    const disagree: string[] = [];
-    for (const { scope, type, name, nested, attribute } of consumersOf(this.config, holder)) {
-      const described = this.described.get(blockName(scope.path, type, name, null)) ?? [];
+  /** Many resources can get their size from one place, and all of them ask. */
+  private fedBy(holder: Holder): Fed[] {
+    const key = JSON.stringify(holder);
+    const fed = this.fed.get(key) ?? attempt(() => this.findFed(holder));
+    this.fed.set(key, fed);
+    if (fed instanceof Refused) throw fed;
+    return fed;
+  }
+
+  private findFed(holder: Holder): Fed[] {
+    return consumersOf(this.config, holder).map(({ scope, keys, type, name, nested, attribute }) => {
+      const described = (this.described.get(blockName(scope.path, type, name, null)) ?? [])
+        .filter((known) => overlap(keys, known.keys))
+        .map(({ instance }) => instance);
       const instances = described.filter((r) => nestedBlock(r) === nested);
       // State can list an instance without saying which volume is its root. The edit would change that one unseen.
       if (instances.length === 0 || instances.length < described.length - instances.length) {
         throw new Refused(
           'shared-source',
-          `${blockName(scope.path, type, name, nested)} uses the same value but is not in state`,
+          `${blockName(scope.path, type, name, nested, keys)} would use the same value, but is not in state`,
         );
       }
+      return { attribute, instances };
+    });
+  }
+
+  /** Requires everything fed by `holder` to want the same change, and records it as affected. */
+  private follow(draft: Draft, holder: Holder, change: AttributeChange): void {
+    draft.holders.push(holder);
+    const disagree: string[] = [];
+    const affected: ManagedResource[] = [];
+    for (const { attribute, instances } of this.fedBy(holder)) {
       for (const instance of instances) {
         const wanted = this.recommendations
           .get(keyOf(instance))
           ?.changes.find((candidate) => sourceName(instance, candidate.attribute) === attribute);
-        if (wanted && sameValue(wanted.to, change.to)) draft.affected.push(instance);
+        if (wanted && sameValue(wanted.to, change.to)) affected.push(instance);
         else disagree.push(instance.address);
       }
     }
@@ -149,6 +176,11 @@ export class Drafter {
         `${change.attribute} comes from a value shared with ${list(disagree)}, which should not change to ${change.to}`,
       );
     }
+    const { resource } = draft.recommendation;
+    if (!affected.some((instance) => keyOf(instance) === keyOf(resource))) {
+      throw new Refused('drift', `${resource.address} is in state, but the source no longer has that instance`);
+    }
+    draft.affected.push(...affected);
   }
 
   private needsEdit(resource: ManagedResource, change: AttributeChange, literal: Literal): boolean {

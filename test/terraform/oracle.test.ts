@@ -87,6 +87,9 @@ describe.skipIf(skip)(`against Terraform${note}`, () => {
     const refused = some.flatMap(({ refusals }) => refusals).length;
     expect(edited).toBeGreaterThan(refused / 2);
     expect(refused).toBeGreaterThan(edited / 10);
+    const trails = some.flatMap(({ plans }) => plans.map(({ plan }) => plan.trail));
+    const mapped = trails.filter((trail) => trail.some(({ description }) => description.includes('["')));
+    expect(mapped.length).toBeGreaterThan(trails.length / 10);
   });
 });
 

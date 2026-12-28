@@ -38,6 +38,8 @@ export interface Reference {
   path: string[];
   /** True when the whole path is static names, i.e. there were no index or splat steps. */
   complete: boolean;
+  /** All of it: names, the expressions between `[` and `]`, and null for a splat. `.0` is the same as `[0]`. */
+  steps: (string | Expression | null)[];
   range: Range;
 }
 
@@ -47,6 +49,7 @@ export interface Reference {
  * `object`/`tuple` keep children so values can be reached through them.
  * `wrapped` is `(inner)` or `"${inner}"`, which are worth exactly what is inside, whatever its type.
  * Everything else (other templates, calls, conditionals, operators, for-expressions, heredocs) is `opaque`.
+ * `call` is there if all of it is one function call, with the arguments as written.
  * `references` lists every reference anywhere inside, including inside templates and nested children.
  */
 export type Expression = { range: Range; references: Reference[] } & (
@@ -58,7 +61,7 @@ export type Expression = { range: Range; references: Reference[] } & (
   | { kind: 'object'; entries: { key: string | null; value: Expression }[] }
   | { kind: 'tuple'; items: Expression[] }
   | { kind: 'wrapped'; inner: Expression }
-  | { kind: 'opaque' }
+  | { kind: 'opaque'; call?: { name: string; args: Expression[] } }
 );
 
 export class HclSyntaxError extends Error {

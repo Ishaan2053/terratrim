@@ -66,6 +66,9 @@ describe('a resource with several instances that is read as a whole', () => {
     'length(values(aws_instance.web))',
     '[aws_instance.web["a"], aws_instance.b][*].id',
     '[for s in [aws_instance.web.0, aws_instance.b] : s.id]',
+    'aws_instance.web["a].instance_type"].id',
+    'aws_instance.web.0.id',
+    'aws_instance.web.*.id',
   ])('allows %s', (value) => {
     expect(plan(value).refusals).toEqual([]);
   });
@@ -84,6 +87,10 @@ describe('a resource with several instances that is read as a whole', () => {
     heredoc('%{ for i in aws_instance.web ~}\n${i.instance_type}\n%{ endfor ~}'),
     heredoc('%{ for i in aws_instance.web ~}\n${jsonencode(i)}\n%{ endfor ~}'),
     'aws_instance.web["a"] == aws_instance.b',
+    'aws_instance.web["a].b"].instance_type',
+    'aws_instance.web[replace("a[", "[", "")].instance_type',
+    'aws_instance.web["a"] /* .id */ .instance_type',
+    'length(aws_instance.web["a"]["instance_type"])',
     'merge(aws_instance.web["a"], {})["instance_type"]',
     'merge(aws_instance.web["a"], {}).instance_type',
     'merge(aws_instance.web, {}).a.instance_type',

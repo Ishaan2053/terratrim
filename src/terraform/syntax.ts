@@ -17,14 +17,6 @@ export function unwrap(value: Expression): Expression {
   return inner;
 }
 
-export function plainName(written: Expression): { kind: Named; name: string } | null {
-  const value = unwrap(written);
-  if (value.kind !== 'reference' || !value.reference.complete) return null;
-  const [kind, name, ...rest] = value.reference.path;
-  if ((kind !== 'var' && kind !== 'local') || name === undefined || rest.length > 0) return null;
-  return { kind, name };
-}
-
 export function* attributesIn(body: Body, blocks: Block[] = []): Generator<{ attribute: Attribute; blocks: Block[] }> {
   for (const attribute of body.attributes) yield { attribute, blocks };
   for (const block of body.blocks) yield* attributesIn(block.body, [...blocks, block]);

@@ -5,9 +5,10 @@ import { Configuration, findPlace } from './configuration.js';
 import type { Draft, Insertion } from './draft.js';
 import { applyEdits } from './edit.js';
 import { fileSet } from './files.js';
+import { resolve } from './follow.js';
 import { sameValue } from './literals.js';
 import { sourceName } from './root-volume.js';
-import { attributeOf, unwrap } from './syntax.js';
+import { attributeOf } from './syntax.js';
 import type { Source } from './var-files.js';
 
 /** Reads the edited files from scratch: each target must be reached, and nothing else may have changed. */
@@ -28,7 +29,7 @@ export function verify(
     const place = findPlace(next, resource);
     for (const change of recommendation.changes) {
       const attribute = attributeOf(place.node, sourceName(resource, change.attribute));
-      const literal = attribute && next.resolve(place, attribute);
+      const literal = attribute && resolve(next, place, attribute);
       if (!literal || literal.value.kind === 'null' || !sameValue(literal.value.value, change.to)) {
         throw fail(`${resource.address} does not end up with ${change.attribute} = ${change.to}`);
       }
@@ -46,13 +47,18 @@ export function verify(
 /** The structure of a file as a flat list, with planned edits applied to the values they touch. */
 function outline(file: HclFile, edits: SourceEdit[], insertions: Insertion[]): string[] {
   const lines: string[] = [];
+  // An edit without a length adds lines, which `insertions` describes. The others are in source order.
+  const literals = edits.filter((edit) => edit.file === file.path && edit.end > edit.start);
   const visit = (body: Body) => {
     for (const { name, nameRange, value } of body.attributes) {
-      const { start, end } = value.range;
-      const literal = unwrap(value).range;
-      const edit = edits.find((e) => e.file === file.path && e.start === literal.start && e.end === literal.end);
-      const { start: from, end: to, replacement } = edit ?? { start: end, end, replacement: '' };
-      lines.push(`${name} = ${file.text.slice(start, from)}${replacement}${file.text.slice(to, end)}`);
+      let text = '';
+      let { start } = value.range;
+      for (const edit of literals) {
+        if (edit.start < start || edit.end > value.range.end) continue;
+        text += file.text.slice(start, edit.start) + edit.replacement;
+        start = edit.end;
+      }
+      lines.push(`${name} = ${text}${file.text.slice(start, value.range.end)}`);
       const added = insertions.find((i) => i.file === file.path && i.after === nameRange.start);
       for (const attribute of added?.attributes ?? []) lines.push(`${attribute.name} = ${attribute.value}`);
     }

@@ -92,6 +92,23 @@ describe('expressions', () => {
     expect(value(source)).toMatchObject(expected);
   });
 
+  it('keeps every step of a reference', () => {
+    expect(value('var.a["b"][each.key].c[*].d.0')).toMatchObject({
+      reference: {
+        steps: [
+          'var',
+          'a',
+          { kind: 'string', value: 'b' },
+          { reference: { path: ['each', 'key'] } },
+          'c',
+          null,
+          'd',
+          { kind: 'number', value: 0 },
+        ],
+      },
+    });
+  });
+
   // Anything here that looked like a plain value could be edited or followed as one.
   it.each([
     ['"m7g.${var.x}"', ['var.x']],

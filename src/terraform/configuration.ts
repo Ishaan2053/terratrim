@@ -1,21 +1,11 @@
 import { attempt, Refused } from '../core/refused.js';
 import type { ManagedResource, TraceHop } from '../core/types.js';
 import type { Attribute, Block, Expression, HclFile } from '../hcl/ast.js';
-import { label } from './addresses.js';
+import { type InstanceKeys, instanceKeys, label } from './addresses.js';
 import { localSource, ModuleCalls, sourceOf } from './module-calls.js';
 import { ModuleReader } from './module-reader.js';
 import { nestedBlock } from './root-volume.js';
-import {
-  at,
-  attributeOf,
-  cleanDir,
-  type Located,
-  lineOf,
-  type Named,
-  plainName,
-  rejectRepeatedAttributes,
-  unwrap,
-} from './syntax.js';
+import { at, attributeOf, cleanDir, type Located, lineOf, type Named, rejectRepeatedAttributes } from './syntax.js';
 import { isSharedVarFile, type Source, varFileHint, varFilePaths } from './var-files.js';
 
 /** One use of a directory: the root, or a particular chain of module calls. */
@@ -31,10 +21,14 @@ export interface Place extends Located<Block> {
   scope: Scope;
   resource: Block;
   nested: string | null;
+  keys: InstanceKeys;
 }
 
-/** The place in source that holds a value, independent of how many scopes read it. */
-export type Holder = { file: string; dir: string; name: string } & (
+/**
+ * The place in source that holds a value, independent of how many scopes read it. `path` leads to it inside an object
+ * literal, and is empty for a value that stands alone.
+ */
+export type Holder = { file: string; dir: string; name: string; path: string[] } & (
   | { kind: 'attribute'; type: string; nested: string | null; attribute: string }
   | { kind: 'argument'; call: string }
   | { kind: 'local' | 'default' | 'tfvars' }
@@ -46,16 +40,9 @@ export interface Setting {
   holder: Holder;
   /** Where the value's own references are resolved. */
   scope: Scope;
+  /** The resource or module call that the value is written in, whose `for_each` decides what `each` is. */
+  block: Block | null;
   hop: TraceHop;
-}
-
-export interface Literal {
-  value: Expression & { kind: 'string' | 'number' | 'null' };
-  file: HclFile;
-  holder: Holder;
-  hops: TraceHop[];
-  /** Null on the way through a variable that is not nullable gives that variable its default. */
-  nullMeansDefault: boolean;
 }
 
 /** The root module with every module call below it, and the rules by which a name gets its value there. */
@@ -110,47 +97,6 @@ export class Configuration {
     throw new Refused('remote-module', `module.${name} at ${at(call.file, call.node)} does not use a local source`);
   }
 
-  /** Follows an attribute of a resource to the literal behind it. */
-  resolve({ scope, file, resource, nested }: Place, attribute: Attribute): Literal {
-    const [type = '', name = ''] = resource.labels;
-    const literal = this.follow({
-      value: attribute.value,
-      file,
-      scope,
-      holder: { kind: 'attribute', file: file.path, dir: scope.dir, type, name, nested, attribute: attribute.name },
-      hop: hop(file, attribute, scope, [type, name, ...(nested ? [nested] : []), attribute.name].join('.')),
-    });
-    const { value, nullMeansDefault } = literal;
-    if (value.kind === 'null' && nullMeansDefault) {
-      throw new Refused('untraceable-expression', `null at ${at(literal.file, value)} selects a non-nullable default`);
-    }
-    return literal;
-  }
-
-  follow(start: Setting): Literal {
-    let step = start;
-    const hops = [step.hop];
-    const seen = new Set<Expression>();
-    let nullMeansDefault = false;
-    for (;;) {
-      const value = unwrap(step.value);
-      if (value.kind === 'string' || value.kind === 'number' || value.kind === 'null') {
-        return { value, file: step.file, holder: step.holder, hops, nullMeansDefault };
-      }
-      const target = plainName(value);
-      if (!target) {
-        const text = step.file.text.slice(value.range.start, value.range.end).replace(/\s+/g, ' ');
-        const shown = text.length > 80 ? `${text.slice(0, 77)}...` : text;
-        throw new Refused('untraceable-expression', `Cannot follow \`${shown}\` at ${at(step.file, value)}`);
-      }
-      if (seen.has(value)) throw new Refused('untraceable-expression', `Circular value at ${at(step.file, value)}`);
-      seen.add(value);
-      if (target.kind === 'var') nullMeansDefault ||= !this.isNullable(step.scope, target.name);
-      step = this.setting(step.scope, target.kind, target.name);
-      hops.push(step.hop);
-    }
-  }
-
   isNullable(scope: Scope, variable: string): boolean {
     const declared = this.modules.dir(scope.dir).variables.get(variable);
     const nullable = declared && attributeOf(declared.node, 'nullable')?.value;
@@ -167,7 +113,8 @@ export class Configuration {
         value: local.node.value,
         file: local.file,
         scope,
-        holder: { kind: 'local', file: local.file.path, dir: scope.dir, name },
+        block: null,
+        holder: { kind: 'local', file: local.file.path, dir: scope.dir, name, path: [] },
         hop: hop(local.file, local.node, scope, `local.${name}`),
       };
     }
@@ -183,7 +130,8 @@ export class Configuration {
           value: argument.value,
           file: call.file,
           scope: scope.parent,
-          holder: { kind: 'argument', file: call.file.path, dir: scope.parent.dir, call: callName, name },
+          block: call.node,
+          holder: { kind: 'argument', file: call.file.path, dir: scope.parent.dir, call: callName, name, path: [] },
           hop: hop(call.file, argument, scope, `var.${name}`),
         };
       }
@@ -194,7 +142,8 @@ export class Configuration {
           value: assigned.node.value,
           file: assigned.file,
           scope,
-          holder: { kind: 'tfvars', file: assigned.file.path, dir: scope.dir, name },
+          block: null,
+          holder: { kind: 'tfvars', file: assigned.file.path, dir: scope.dir, name, path: [] },
           hop: hop(assigned.file, assigned.node, scope, `var.${name}`),
         };
       }
@@ -211,7 +160,8 @@ export class Configuration {
       value: fallback.value,
       file: variable.file,
       scope,
-      holder: { kind: 'default', file: variable.file.path, dir: scope.dir, name },
+      block: null,
+      holder: { kind: 'default', file: variable.file.path, dir: scope.dir, name, path: [] },
       hop: hop(variable.file, fallback, scope, `var.${name} default`),
     };
   }
@@ -247,7 +197,8 @@ export function findPlace(config: Configuration, resource: ManagedResource): Pla
   const found = config.modules.dir(scope.dir).resources.get(`${resource.type}.${resource.name}`);
   if (!found) throw new Refused('drift', `${resource.address} is in state but not in ${scope.dir}`);
   const nested = nestedBlock(resource);
-  if (nested === null) return { ...found, scope, resource: found.node, nested };
+  const keys = instanceKeys(resource);
+  if (nested === null) return { ...found, scope, resource: found.node, nested, keys };
   const { file, node } = found;
   const blocks = node.body.blocks.filter(
     (block) => block.type === nested || (block.type === 'dynamic' && block.labels[0] === nested),
@@ -259,10 +210,10 @@ export function findPlace(config: Configuration, resource: ManagedResource): Pla
       `No single, plain ${nested} block in the resource at ${at(file, node)}`,
     );
   }
-  return { scope, file, node: block, resource: node, nested };
+  return { scope, file, node: block, resource: node, nested, keys };
 }
 
-function hop(file: HclFile, node: Attribute, scope: Scope, what: string): TraceHop {
+export function hop(file: HclFile, node: Attribute, scope: Scope, what: string): TraceHop {
   const where = scope.path.length > 0 ? `${label(scope.path)} → ` : '';
   return { file: file.path, line: lineOf(file, node.range.start), description: where + what };
 }

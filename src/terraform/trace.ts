@@ -4,6 +4,7 @@ import { compare, keyOf, list } from './addresses.js';
 import { caveatsFor } from './caveats.js';
 import { Configuration, findPlace } from './configuration.js';
 import { type Draft, Drafter, type Insertion, rejectIgnored } from './draft.js';
+import { resolve } from './follow.js';
 import { checkRootModule } from './root-module.js';
 import { sourceName } from './root-volume.js';
 import { at, attributeOf } from './syntax.js';
@@ -84,7 +85,7 @@ export function resolveAttribute(source: Source, resource: ManagedResource, name
     const place = findPlace(config, resource);
     rejectIgnored(place, [name]);
     const attribute = attributeOf(place.node, sourceName(resource, name));
-    return attribute ? config.resolve(place, attribute) : null;
+    return attribute ? resolve(config, place, attribute) : null;
   });
   if (literal instanceof Refused) {
     return {

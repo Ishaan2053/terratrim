@@ -1,9 +1,11 @@
 import { posix } from 'node:path';
 import { attempt, Refused } from '../core/refused.js';
 import type { FileSet, ManagedResource, SourceEdit } from '../core/types.js';
+import type { Expression } from '../hcl/ast.js';
 import { blockName, compare } from './addresses.js';
 import { Configuration, type Holder } from './configuration.js';
 import { consumersOf } from './consumers.js';
+import { keysIn } from './lookups.js';
 import { ModuleReader } from './module-reader.js';
 import { nestedBlock } from './root-volume.js';
 import { attributesIn, cleanDir, unwrap } from './syntax.js';
@@ -47,10 +49,10 @@ export function blockAddress(resource: Pick<ManagedResource, 'modulePath' | 'typ
 /** Null for lines that an edit added: they belong to the block of another edit. */
 function holderAt(modules: ModuleReader, { file: path, start, end }: SourceEdit, rootDir: string): Holder | null {
   const file = modules.parse(path);
-  const place = { file: path, dir: posix.dirname(path) };
   for (const { attribute, blocks } of attributesIn(file.body)) {
-    const { range } = unwrap(attribute.value);
-    if (range.start !== start || range.end !== end) continue;
+    const inside = pathTo(attribute.value, start, end);
+    if (inside === null) continue;
+    const place = { file: path, dir: posix.dirname(path), path: inside };
     const [block, inner] = blocks;
     const { name } = attribute;
     if (!block) return { ...place, kind: 'tfvars', dir: rootDir, name };
@@ -59,6 +61,19 @@ function holderAt(modules: ModuleReader, { file: path, start, end }: SourceEdit,
     if (block.type === 'variable') return { ...place, kind: 'default', name: first };
     if (block.type === 'module') return { ...place, kind: 'argument', call: first, name };
     return { ...place, kind: 'attribute', type: first, name: second, nested: inner?.type ?? null, attribute: name };
+  }
+  return null;
+}
+
+/** The keys that lead to the literal at `[start, end)`, which `written` is or holds. Null if it is elsewhere. */
+function pathTo(written: Expression, start: number, end: number): string[] | null {
+  if (start < written.range.start || end > written.range.end) return null;
+  const value = unwrap(written);
+  if (value.range.start === start && value.range.end === end) return [];
+  if (value.kind !== 'object') return null;
+  for (const [i, key] of keysIn(value).entries()) {
+    const inside = key === null ? null : pathTo(value.entries[i]!.value, start, end);
+    if (key !== null && inside !== null) return [key, ...inside];
   }
   return null;
 }

@@ -71,36 +71,24 @@ function readBy(
   reference: Reference,
   { depth, repeated, changed }: Read,
 ): 'attribute' | 'whole' | null {
-  const text = textOf(file, reference);
-  const read = attributeRead(text, depth);
-  if (read !== null) return read === changed ? 'attribute' : null;
+  const steps = reference.steps.slice(depth);
+  // Only a resource has its instances in between. `x["size"]` of a loop variable is an attribute.
+  const index = depth === 2 && typeof steps[0] !== 'string' ? steps.shift() : undefined;
+  const [read] = steps;
+  if (typeof read === 'string') return read === changed ? 'attribute' : null;
+  if (read !== undefined) return 'whole';
 
   const { start, end } = value.range;
-  const indexed = /\[(?!\s*\*)|\.\d/.test(text) || text.startsWith('self');
-  const splat = !indexed && text.includes('*');
+  const indexed = Boolean(index) || reference.path[0] === 'self';
   const selection = selectionFrom(
     file.text.slice(start, end),
     reference.range.start - start,
     reference.range.end - start,
-    { instance: indexed || !(repeated || splat), collection: !indexed },
+    { instance: indexed || !(repeated || index === null), collection: !indexed },
   );
   if (selection === null) return 'whole';
   if (selection.kind === 'nothing') return null;
   if (selection.kind === 'attribute') return selection.name === changed ? 'attribute' : null;
   const uses = value.references.filter(({ path }) => path[0] === selection.name);
-  return uses.every((use) => ![null, changed].includes(attributeRead(textOf(file, use), 1))) ? null : 'whole';
-}
-
-/** The attribute a reference reads: `aws_instance.web[0].id` -> `id`. Null for the whole object. */
-function attributeRead(reference: string, depth: number): string | null {
-  let flat = reference.replace(/\s+/g, '');
-  for (let before = ''; before !== flat; ) {
-    before = flat;
-    flat = flat.replace(/\[[^[\]]*\]/g, '');
-  }
-  return flat.split('.').filter((part) => !/^(\*|\d+)$/.test(part))[depth] ?? null;
-}
-
-function textOf(file: HclFile, { range }: Reference): string {
-  return file.text.slice(range.start, range.end);
+  return uses.every(({ steps: [, name] }) => typeof name === 'string' && name !== changed) ? null : 'whole';
 }

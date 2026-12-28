@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { ManagedResource, ResourceKind } from '../core/types.js';
+import { indexSuffix } from './addresses.js';
 import { ROOT_BLOCK, sourceName } from './root-volume.js';
 
 const COMMON = ['arn', 'availability_zone', 'tags', 'tags_all'];
@@ -159,12 +160,6 @@ function moduleNames(address: string): string[] {
     names.push(name);
   }
   return names;
-}
-
-function indexSuffix(key: string | number | null | undefined): string {
-  if (key === null || key === undefined) return '';
-  if (typeof key === 'number') return `[${key}]`;
-  return `[${JSON.stringify(key).replace(/([$%])\{/g, '$1$1{')}]`;
 }
 
 function regionOf(attributes: Record<string, unknown>): string | null {

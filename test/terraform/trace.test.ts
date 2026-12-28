@@ -102,8 +102,12 @@ describe('following a value to its source', () => {
     'var.prod ? "m5.xlarge" : "t3.micro"',
     'lookup(local.sizes, "web")',
     `"m5.\${local.size}"`,
-    'local.sizes["web"]',
-    'local.sizes.web',
+    'local.sizes[0]',
+    'local.sizes[local.name]',
+    'local.sizes[*].web',
+    'local.sizes',
+    'local.sizes.db',
+    'local.sizes.web.type',
     'each.value',
     'data.aws_ec2_instance_type.x.id',
     'var.undeclared',
@@ -111,7 +115,7 @@ describe('following a value to its source', () => {
     'true',
   ])('refuses %s', (expression) => {
     const out = run(
-      `locals {\n  loop = local.loop\n  size = "xlarge"\n  sizes = { web = ${big} }\n}\n${web(expression)}`,
+      `locals {\n  loop = local.loop\n  size = "xlarge"\n  name = "web"\n  sizes = { web = ${big} }\n}\n${web(expression)}`,
     );
     expect(out.plans).toEqual([]);
     expect(codes(out)).toEqual(['untraceable-expression']);
@@ -260,7 +264,8 @@ describe('shared sources', () => {
     'output "size" {\n  value = var.size\n}\n',
     'resource "aws_launch_template" "t" {\n  instance_type = var.size\n}\n',
     `locals {\n  name = "web-\${var.size}"\n}\n`,
-    'locals {\n  sizes = { a = var.size }\n}\n',
+    'locals {\n  sizes = { a = var.size }\n}\noutput "size" {\n  value = local.sizes\n}\n',
+    'locals {\n  sizes = { (var.size) = 1 }\n}\n',
     'locals {\n  alias = var.size\n}\noutput "size" {\n  value = local.alias\n}\n',
     'module "x" {\n  source = "example/remote/aws"\n  size = var.size\n}\n',
     'module "x" {\n  source = "./x"\n  size = var.size\n}\n',

@@ -8,9 +8,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 
 - Values written as `"${var.size}"` or `(var.size)` are followed. Before, they and everything that shared the value were refused.
+- Sizes in maps are followed: `local.sizes.web`, `local.sizes[each.key]` and `each.value.type`, for resources and modules with
+  `for_each`. An instance whose entry holds its own literal is changed alone. Entries that refer to one shared value change together.
 
 ### Fixed
 
+- A resource is no longer changed while something else reads its size through a key with a bracket in it, as in
+  `aws_ebs_volume.data["a].b"].size`. Before, such a reader could be missed.
 - Two processes that start at the same moment on a new database no longer make one of them fail with `database is locked`.
 - Hidden `.tf` files such as macOS's `._main.tf` are ignored, as Terraform does. They could make a whole module untraceable.
 - `serve` keeps answering while it scans thousands of resources. Planning thousands of edits could block it for over a minute, and now
