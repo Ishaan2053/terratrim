@@ -12,6 +12,7 @@ import { loadShop, SHOP_DIR, SimWorld } from '../../src/sim/world.js';
 import { FakeAws } from '../support/fake-aws.js';
 
 const root = join(import.meta.dirname, '../..');
+const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { version: string };
 const world = new SimWorld(await loadShop());
 // The SDK stamps requests with the real time, so the pretend account has to live in the present.
 world.clock.advance(Date.now() - world.clock.now());
@@ -47,7 +48,7 @@ const FINDINGS = [
 describe('commands', () => {
   it('explains itself', async () => {
     expect(await run(['--help'])).toMatchObject({ code: 0, out: expect.stringContaining('terratrim demo') });
-    expect(await run(['--version'])).toMatchObject({ code: 0, out: '0.1.0\n' });
+    expect(await run(['--version'])).toMatchObject({ code: 0, out: `${manifest.version}\n` });
     for (const command of ['demo', 'scan', 'explain', 'serve']) {
       expect(await run([command, '--help'])).toMatchObject({ code: 0, out: expect.stringContaining('Usage:') });
     }
