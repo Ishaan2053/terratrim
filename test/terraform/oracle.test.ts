@@ -11,13 +11,8 @@ import { nestedBlock, sourceName } from '../../src/terraform/root-volume.js';
 import { parseState } from '../../src/terraform/state.js';
 import { planEdits, resolveAttribute } from '../../src/terraform/trace.js';
 import { generated, handwritten, ROOT, VAR_FILE } from './configurations.js';
-import { recommend } from './planning.js';
-import { hasTerraform, type Instance, type Planned, PROVIDER, plan } from './terraform.js';
-
-const required = process.env['REQUIRE_TERRAFORM_ORACLE'] === '1';
-// The provider is large, so without a cache it is only downloaded on request.
-const skip = !required && !(process.env['TF_PLUGIN_CACHE_DIR'] && hasTerraform());
-const note = skip ? ' (SKIPPED: needs Terraform and TF_PLUGIN_CACHE_DIR)' : '';
+import { changesFor, mainAttribute, recommend } from './planning.js';
+import { note, skip, Terraform } from './terraform.js';
 
 // Fixed so a failure can be repeated. Raise TERRAFORM_RUNS and change TERRAFORM_SEED to search further.
 const seed = Number(process.env['TERRAFORM_SEED'] ?? 1);
@@ -34,7 +29,8 @@ describe.skipIf(skip)(`against Terraform${note}`, () => {
     const sources = [...Object.entries(handwritten), ...random.map((files, i) => [`generated ${i}`, files] as const)];
     const problems: object[] = [];
 
-    const cases = planAll(sources.map(([, files]) => new Map(Object.entries(files)))).map(({ files, planned }, i) => {
+    const created = await planAll(sources.map(([, files]) => new Map(Object.entries(files))));
+    const cases = created.map(({ files, planned }, i) => {
       const [title] = sources[i]!;
       const source = { files, rootDir: ROOT, varFiles: files.has(`${ROOT}/${VAR_FILE}`) ? [VAR_FILE] : [] };
       const resources = parseState(stateOf(planned), 'us-east-1');
@@ -65,19 +61,18 @@ describe.skipIf(skip)(`against Terraform${note}`, () => {
 
     // Every plan is made alone, in a copy of its configuration, so that no plan can hide what another one changes.
     const edits = cases.flatMap((c) => c.plans.map((own) => ({ ...c, ...own })));
-    planAll(edits.map(({ files, plan }) => new Map([...files, ...applyEdits(files, plan.edits)]))).forEach(
-      (copy, i) => {
-        const { planned: expected, plan, recommendations, report } = edits[i]!;
-        const wanted = structuredClone(expected);
-        for (const { resource, changes } of recommendations) {
-          if (plan.affected.includes(resource.address)) for (const change of changes) set(wanted, resource, change);
-        }
-        for (const address of new Set([...wanted.keys(), ...copy.planned.keys()])) {
-          const [want, got] = [wanted.get(address), copy.planned.get(address)];
-          if (!isDeepStrictEqual(want, got)) report({ address, want, got, plan });
-        }
-      },
-    );
+    const copies = await planAll(edits.map(({ files, plan }) => new Map([...files, ...applyEdits(files, plan.edits)])));
+    copies.forEach((copy, i) => {
+      const { planned: expected, plan, recommendations, report } = edits[i]!;
+      const wanted = structuredClone(expected);
+      for (const { resource, changes } of recommendations) {
+        if (plan.affected.includes(resource.address)) for (const change of changes) set(wanted, resource, change);
+      }
+      for (const address of new Set([...wanted.keys(), ...copy.planned.keys()])) {
+        const [want, got] = [wanted.get(address), copy.planned.get(address)];
+        if (!isDeepStrictEqual(want, got)) report({ address, want, got, plan });
+      }
+    });
     problems.sort((a, b) => JSON.stringify(a).length - JSON.stringify(b).length);
     expect(problems.length, JSON.stringify(problems.slice(0, 3), null, 1)).toBe(0);
 
@@ -93,23 +88,25 @@ describe.skipIf(skip)(`against Terraform${note}`, () => {
   });
 });
 
-/** What Terraform plans for each configuration. They share one root module, where a number tells their names apart. */
-function planAll(all: Map<string, string>[]): { files: Map<string, string>; planned: Planned }[] {
-  const together = new Map([
-    [`${ROOT}/provider.tf`, PROVIDER],
-    [`${ROOT}/${VAR_FILE}`, ''],
-  ]);
-  for (const [i, files] of all.entries()) {
-    for (const file of files) {
-      const [path, text] = file.map((part) => part.replaceAll('_X', `_${i}`)) as [string, string];
-      together.set(path, (together.get(path) ?? '') + text);
-    }
-  }
-  const everything = [...plan(dir, together, ROOT, VAR_FILE)];
-  return all.map((files, i) => {
-    const own = everything.filter(([, { name }]) => name.endsWith(`_${i}`));
-    const renamed = JSON.stringify(own).replace(new RegExp(`_${i}\\b`, 'g'), '_X');
-    return { files, planned: new Map(JSON.parse(renamed) as [string, Instance][]) };
+/** What Terraform would create, by address. */
+type Planned = Map<string, Instance>;
+
+interface Instance {
+  module: string | undefined;
+  type: string;
+  name: string;
+  index: string | number | undefined;
+  after: Record<string, unknown>;
+  unknown: Record<string, unknown>;
+}
+
+async function planAll(all: Map<string, string>[]): Promise<{ files: Map<string, string>; planned: Planned }[]> {
+  const plans = await new Terraform(dir).plan(all.map((files) => ({ files })));
+  return plans.map(({ resources }, i) => {
+    const planned = resources.map(({ address, module_address: module, type, name, index, change }) => {
+      return [address, { module, type, name, index, after: change.after!, unknown: change.after_unknown }] as const;
+    });
+    return { files: all[i]!, planned: new Map(planned) };
   });
 }
 
@@ -122,24 +119,6 @@ function stateOf(planned: Planned): unknown {
     return { module, mode: 'managed', type, name, instances: [{ index_key: index, attributes }] };
   });
   return { version: 4, resources };
-}
-
-function mainAttribute({ kind }: ManagedResource): string {
-  return { ec2: 'instance_type', rds: 'instance_class', ebs: 'size' }[kind];
-}
-
-function changesFor(resource: ManagedResource): AttributeChange[] {
-  if (resource.attributes['type'] === 'gp2') {
-    return [
-      { attribute: 'type', from: 'gp2', to: 'gp3' },
-      { attribute: 'iops', from: null, to: 3000 },
-      { attribute: 'throughput', from: null, to: 125 },
-    ];
-  }
-  const attribute = mainAttribute(resource);
-  const from = resource.attributes[attribute];
-  if (typeof from === 'number') return [{ attribute, from, to: from + 1000 }];
-  return typeof from === 'string' ? [{ attribute, from, to: from.replace('xlarge', 'large') }] : [];
 }
 
 /** Makes `change` in a plan: the value is known now, and nothing else is different. */

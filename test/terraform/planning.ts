@@ -28,6 +28,33 @@ export const recommend = (r: ManagedResource, changes = resize): Recommendation 
   guards: [],
 });
 
+export function mainAttribute({ kind }: ManagedResource): string {
+  return { ec2: 'instance_type', rds: 'instance_class', ebs: 'size' }[kind];
+}
+
+/** A change like the ones that the rules propose. Only sizes of volumes would not be changed. */
+export function changesFor(resource: ManagedResource): AttributeChange[] {
+  if (resource.attributes['type'] === 'gp2') {
+    return [
+      { attribute: 'type', from: 'gp2', to: 'gp3' },
+      { attribute: 'iops', from: null, to: 3000 },
+      { attribute: 'throughput', from: null, to: 125 },
+    ];
+  }
+  if (resource.attributes['type'] === 'gp3' && Number(resource.attributes['iops']) > 3000) {
+    return [
+      { attribute: 'iops', from: Number(resource.attributes['iops']), to: 3000 },
+      { attribute: 'throughput', from: Number(resource.attributes['throughput']), to: 125 },
+    ];
+  }
+  const attribute = mainAttribute(resource);
+  const from = resource.attributes[attribute];
+  if (typeof from === 'number') return [{ attribute, from, to: from + 1000 }];
+  return typeof from === 'string' && from.includes('xlarge')
+    ? [{ attribute, from, to: from.replace('xlarge', 'large') }]
+    : [];
+}
+
 interface Options {
   change?: string[] | Recommendation[];
   others?: ManagedResource[];

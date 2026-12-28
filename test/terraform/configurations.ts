@@ -13,23 +13,24 @@ export type Files = Record<string, string>;
 export const ROOT = 'infra';
 export const VAR_FILE = 'prod.tfvars';
 
-const variable = (name: string, body = '') => `variable "${name}_X" {\n${body}\n}\n`;
-const locals = (body: string) => `locals {\n${body}\n}\n`;
-const volume = (name: string, size: string, extra = '') =>
+export const variable = (name: string, body = '') => `variable "${name}_X" {\n${body}\n}\n`;
+export const locals = (body: string) => `locals {\n${body}\n}\n`;
+export const volume = (name: string, size: string, extra = '') =>
   `resource "aws_ebs_volume" "${name}_X" {
   availability_zone = "us-east-1a"
   snapshot_id       = "snap-1"
   size              = ${size}
 ${extra}}
 `;
-const instance = (name: string, type: string, extra = '') =>
+export const instance = (name: string, type: string, extra = '') =>
   `resource "aws_instance" "${name}_X" {\n  ami = "ami-1"\n  instance_type = ${type}\n${extra}}\n`;
-const call = (name: string, module: string, body = '') => `module "${name}_X" {\n  source = "${module}"\n${body}\n}\n`;
+export const call = (name: string, module: string, body = '') =>
+  `module "${name}_X" {\n  source = "${module}"\n${body}\n}\n`;
 /** A module with one volume, whose size is its variable. */
-const sized = (body = '') => variable('size', body) + volume('v', 'var.size_X');
+export const sized = (body = '') => variable('size', body) + volume('v', 'var.size_X');
 
-const MODULE = '../modules/m_X';
-const main = `${ROOT}/main.tf`;
+export const MODULE = '../modules/m_X';
+export const main = `${ROOT}/main.tf`;
 const [tfvars, hiddenAuto, firstAuto, lastAuto, given] = [
   'terraform.tfvars',
   '.z.auto.tfvars',
@@ -40,7 +41,7 @@ const [tfvars, hiddenAuto, firstAuto, lastAuto, given] = [
 /** In the order in which Terraform reads them. */
 const VAR_FILES = [tfvars, hiddenAuto, firstAuto, lastAuto, given];
 
-const withModule = (root: string, module: string): Files => ({ [main]: root, 'modules/m_X/main.tf': module });
+export const withModule = (root: string, module: string): Files => ({ [main]: root, 'modules/m_X/main.tf': module });
 
 export const handwritten: Record<string, Files> = {
   'literals of every kind of resource': {
@@ -391,7 +392,7 @@ export const handwritten: Record<string, Files> = {
     ].join(''),
     sized('default = 10'),
   ),
-  // Terraform only shows the harm of the next three when it updates resources, and here it creates them.
+  // Terraform only shows the harm of the next three when it updates resources, as in updates.ts. Here it creates them.
   'attributes that change with the size': {
     [main]: [
       instance('refuse', '"m5.xlarge"') + instance('other', '"m5.xlarge"'),

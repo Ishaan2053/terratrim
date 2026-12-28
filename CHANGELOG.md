@@ -5,6 +5,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Fixed
+
+- These are refused now:
+  - a resource that a provider refers to, if a data source waits for resources of that provider through `depends_on` or a condition.
+    Terraform then reads the data source only during the apply, and could replace what uses it;
+  - an instance whose CPU options are set in the source, because they may not exist on the new type.
+
 ## [0.2.0] - 2026-12-28
 
 Upgrade from 0.1.0: in the cases under *Fixed*, it could propose an edit that changed more than its pull request said.

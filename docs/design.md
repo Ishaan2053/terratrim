@@ -49,7 +49,8 @@ Other clouds, Kubernetes, reserved instances and savings plans, automatic mergin
    below ours that could load a configured var file is only a caveat.
    Some things react to an edit without reading the value, and are refused too:
    - Data sources that Terraform would only read during the apply: those that refer to the resource, or wait for it through a
-     `depends_on` of their own or of a module around them. What uses them could be replaced.
+     `depends_on` of their own or of a module around them. What uses them could be replaced. Any resource may use any provider of
+     its module or of those above, so what a provider refers to counts as well.
    - An `action_trigger` of the resource that runs on updates.
    - `filesha1`, `fileset` and similar functions, and the files of `archive_file` and `local_file`, if they may read the edited file. A
      path that is computed counts if any string in the repository ends in `.tf` or `.tfvars`.
@@ -343,10 +344,18 @@ gets the same ports as in production and nothing else. Load is defined in absolu
 instance shows higher percentages because it is smaller, not because a script says so. The pretend `terraform apply` reads
 the merged source through the real parser and tracer.
 
-It cannot show that real CloudWatch data, provider behaviour or GitHub responses match our assumptions. Two tests go further:
+It cannot show that real CloudWatch data, provider behaviour or GitHub responses match our assumptions. Three tests go further:
 
 - `test/terraform/oracle.test.ts` compares the tracer and its edits with what Terraform and the AWS provider plan for new resources.
-  It does not cover updates of existing ones, `ignore_changes` or drift. For what only shows in an update, such as rule 6 on data sources
-  and actions, it checks that we refuse and not that Terraform would react.
+- `test/terraform/updates.test.ts` does the same for resources that exist. It makes up a state from what Terraform plans to create, checks
+  that Terraform then plans nothing, and plans each edit. Only the resources we name may change, in place, and only in what we list. The one
+  addition is `public_ip` and `public_dns` of a resized instance. It also forces edits that rules 5 and 6 and `ignore_changes` refuse, to
+  show that Terraform would really do something else. Not shown that way:
+  - `cpu_options`, which only change after the apply. An instance that sets them is refused, because the new type may not have them;
+  - data sources that find the resource by a filter or a fixed id. They show the new size only in the plan after the apply, and
+    Terratrim does not notice them;
+  - callers outside the root module: other roots, the repository's own URL, Terragrunt and Terraform Stacks;
+  - a var file that is read as a file, and modules that cannot be read;
+  - drift, and whether AWS accepts the change, because nothing is applied.
 - `test/e2e` runs the built `serve` as real processes, against fake servers for AWS, GitHub and the webhook, and kills them at chosen
   and unplanned moments.

@@ -110,7 +110,7 @@ jobs:
           terraform -chdir="$SHOP" fmt -check -diff -recursive
           terraform -chdir="$SHOP" validate
       - name: Compare the tracer with what Terraform plans
-        run: npm test -- test/terraform/oracle.test.ts
+        run: npm test -- test/terraform/oracle.test.ts test/terraform/updates.test.ts
         env:
           # Without this the comparison is skipped when Terraform is missing.
           REQUIRE_TERRAFORM_ORACLE: '1'

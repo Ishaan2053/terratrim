@@ -32,13 +32,20 @@ an error, and to search further than usual:
 REQUIRE_HCL_ORACLE=1 HCL_RUNS=20000 HCL_SEED=7 npm test -- test/hcl
 ```
 
-**The tracer against Terraform.** Terraform plans many small configurations as new resources, before and after our edits, and the test
-compares what changed with what we said would change. `npm test` includes it when Terraform is installed and `TF_PLUGIN_CACHE_DIR` names
-an existing directory, because the AWS provider takes 800 MB. It uses no credentials. To make a missing Terraform an error, and to
-search further than usual:
+**The tracer against Terraform.** `npm test` includes two comparisons when Terraform is installed and `TF_PLUGIN_CACHE_DIR` names an
+existing directory, because the AWS provider takes 800 MB. They use no credentials, and the provider gets a local address instead of AWS.
+Run one of them alone first to fill an empty cache, which Terraform cannot do twice at once.
+
+- `oracle.test.ts` plans many small configurations as new resources, before and after our edits, and compares what changed with what we
+  said would change.
+- `updates.test.ts` makes up a state in which the same resources exist, and plans the edits as updates. It also forces the edits that we
+  refuse, and requires that Terraform would then do more than we would have said, or nothing. A new rule that refuses an edit because of
+  what Terraform does with it needs a case in `test/terraform/updates.ts`.
+
+To make a missing Terraform an error, and to search further than usual (`TERRAFORM_RUNS` is only for the first one):
 
 ```sh
-REQUIRE_TERRAFORM_ORACLE=1 TERRAFORM_RUNS=300 TERRAFORM_SEED=7 npm test -- test/terraform/oracle.test.ts
+REQUIRE_TERRAFORM_ORACLE=1 TERRAFORM_RUNS=300 TERRAFORM_SEED=7 npm test -- test/terraform/oracle.test.ts test/terraform/updates.test.ts
 ```
 
 **Terraform on our edits.** This applies the planned edits to a copy of `examples/shop`. It needs Terraform and downloads the AWS

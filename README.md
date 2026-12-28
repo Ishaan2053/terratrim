@@ -170,8 +170,8 @@ network, as `Ec2GenerationRule` does. [docs/design.md](docs/design.md) explains 
 ## Limits
 
 - **It has never run against a live AWS account.** It is tested with a simulated account, the real AWS SDK against a fake AWS server,
-  and a fake GitHub API. CI also compares its edits with what Terraform plans when it creates the resources, which does not contact AWS
-  either. Updates of existing resources, `ignore_changes` and drift are covered only by our own tests.
+  and a fake GitHub API. CI also compares its edits with what Terraform plans, for new resources and for existing ones with a made-up
+  state, which does not contact AWS either. Nothing is applied. Drift is covered only by our own tests.
 - Savings are estimates at on-demand list prices for Linux. Reserved Instances, Savings Plans and discounts are not considered.
 - `verified` means that health held up for the watch period. Nobody has checked a bill.
 - Prices cover four regions: `us-east-1`, `us-west-2`, `eu-west-1` and `ap-south-1`. Elsewhere it refuses.
@@ -182,7 +182,7 @@ network, as `Ec2GenerationRule` does. [docs/design.md](docs/design.md) explains 
 ## Development
 
 ```sh
-npm test            # builds, then runs all tests; two of them need Go or Terraform and are skipped without
+npm test            # builds, then runs all tests; those that need Go or Terraform are skipped without
 npm run typecheck
 npm run lint
 ```
