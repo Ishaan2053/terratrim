@@ -1,6 +1,6 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these are HCL templates
 import { describe, expect, it } from 'vitest';
-import { instanceKeys } from '../../src/terraform/addresses.js';
+import { indexSuffix, instanceKeys } from '../../src/terraform/addresses.js';
 import { planRevert } from '../../src/terraform/edit.js';
 import { big, codes, recommend, resource, run, small, variable, web } from './planning.js';
 
@@ -242,5 +242,105 @@ describe('a size for each instance of a module', () => {
     };
     const change = ['module.n.aws_instance.web'];
     expect(codes(run(files, { change, others: [resource(inModule('a'))] }))).toEqual(['shared-source']);
+  });
+});
+
+describe('reading and writing keys', () => {
+  const output = (value: string) => `output "o" {\n  value = ${value}\n}\n`;
+  const deep = locals(`  m = {\n    a = { a = ${big}, b = ${big} }\n    b = { a = ${big}, b = ${big} }\n  }`);
+
+  it.each([
+    [
+      'a key written in another Unicode form',
+      locals(`  s = { "é" = ${big} }`),
+      'local.s["é"]',
+      output('local.s.e\u0301'),
+    ],
+    ['steps after a splat', locals(`  s = { x = { y = ${big} } }`), 'local.s.x.y', output('local.s[*].x.y')],
+    [
+      'steps after an index into a splat',
+      locals(`  s = { x = { y = ${big} } }`),
+      'local.s.x.y',
+      output('local.s.*[0].x.y'),
+    ],
+    ['the longer name of a resource', '', big, output('resource.aws_instance.web.instance_type')],
+    ['a module argument that is not a variable', two, 'local.sizes.a', call('  count = local.sizes.a\n')],
+    [
+      'the iterator of a dynamic block that is called each',
+      two,
+      'local.sizes.a',
+      instance(
+        'x',
+        '"x"',
+        `${forEach('{ b = 1 }')}  dynamic "ebs_block_device" {\n    for_each = { a = 1 }\n    iterator = each\n    content {\n      volume_type = local.sizes[each.key]\n    }\n  }\n`,
+      ),
+    ],
+  ])('sees %s', (_, source, type, extra) => {
+    const files = { 'main.tf': source + web(type) + extra, 'm/main.tf': output('1') };
+    expect(codes(run(files))).toEqual(['shared-source']);
+  });
+
+  it('knows a key that is written in another Unicode form', () => {
+    expect(run(locals(`  s = { e\u0301 = ${big} }`) + web('local.s["é"]')).refusals).toEqual([]);
+  });
+
+  it.each([`{ a = ${big}, a = ${big} }`, `{ a = ${big}, (local.k) = ${big} }`])('refuses to choose in %s', (map) => {
+    expect(codes(run(locals(`  k = "a"\n  s = ${map}`) + web('local.s.a')))).toEqual(['untraceable-expression']);
+  });
+
+  it('does not replace a null for which the type has a default', () => {
+    const type = 'map(object({ type = string, iops = optional(number, 5000) }))';
+    const disk = resource('aws_ebs_volume.d["a"]', { type: 'gp2' });
+    const change = [recommend(disk, [{ attribute: 'iops', from: null, to: 3000 }])];
+    const source = `variable "d" {\n  type = ${type}\n  default = { a = { type = "gp2", iops = null } }\n}\nresource "aws_ebs_volume" "d" {\n  for_each = var.d\n  iops = each.value.iops\n}\n`;
+    expect(codes(run(source, { change }))).toEqual(['untraceable-expression']);
+  });
+
+  it('finds every instance of a module that gets the same value', () => {
+    const source = `${locals(`  size = ${big}`)}${call(`${forEach('{ p = local.size, q = local.size }')}  size = each.value\n`)}`;
+    for (const [own, other] of [
+      ['p', 'q'],
+      ['q', 'p'],
+    ] as const) {
+      const files = { 'main.tf': source, 'm/main.tf': variable() + web('var.size') };
+      const out = run(files, { change: [inModule(own)], others: [resource(inModule(other))] });
+      expect(codes(out)).toEqual(['shared-source']);
+    }
+  });
+
+  it('tells the same key in two instances of a module apart', () => {
+    const files = {
+      'main.tf': call(`${forEach(`{ p = { x = ${big} }, q = { x = ${big} } }`)}  size = each.value\n`),
+      'm/main.tf': variable() + web('each.value', forEach('var.size')),
+    };
+    const [p, q] = ['p', 'q'].map((key) => `${inModule(key)}["x"]`);
+    expect(run(files, { change: [p!], others: [resource(q!)] }).plans[0]?.plan.affected).toEqual([p]);
+  });
+
+  it.each([
+    ['local.m[each.key][each.key]', 'toset(["a", "b"])'],
+    ['each.value[each.key]', 'local.m'],
+  ])('knows that %s never reads two different keys', (type, keys) => {
+    const others = ['a', 'b'].map((key) => resource(`aws_instance.x["${key}"]`));
+    expect(run(deep + web('local.m.a.b') + instance('x', type, forEach(keys)), { others }).refusals).toEqual([]);
+  });
+
+  it('is not held up by data sources that repeat over the keys', () => {
+    const data = `data "aws_ami" "x" {\n${forEach('local.sizes')}  name = each.key\n}\n`;
+    expect(run(two + web('local.sizes.a') + data).refusals).toEqual([]);
+  });
+
+  it('plans two entries of one map separately, with every step once', () => {
+    const source = two + web('local.sizes.a') + instance('other', 'local.sizes.b');
+    const { plans } = run(source, { change: ['aws_instance.web', 'aws_instance.other'] });
+    expect(plans.map(({ plan }) => [plan.affected, plan.trail.length])).toEqual([
+      [['aws_instance.web'], 2],
+      [['aws_instance.other'], 2],
+    ]);
+  });
+
+  it('writes keys like Terraform does', () => {
+    expect(indexSuffix('\b\f"${')).toBe('["\\u0008\\u000c\\"$${"]');
+    expect(indexSuffix('é \u00ad\u{e0001}\\b')).toBe('["é \\u00ad\\U000e0001\\\\b"]');
   });
 });

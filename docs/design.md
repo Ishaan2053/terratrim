@@ -48,9 +48,8 @@ Other clouds, Kubernetes, reserved instances and savings plans, automatic mergin
    file is read if its target is in the repository, but never edited through the link. Linked directories are not followed.
 8. After editing, the new files are parsed and traced again. The result must be the target value and nothing else may differ.
 
-Git reports a conflict between edits on the same or neighbouring lines, which is where the entries of one map often are. Each
-still gets a pull request of its own, so that it can be watched and reverted alone. After one is merged, the others that are already
-open have to be rebased by hand, and hold their place in `maxOpenPrs` until then. Proposals that are not open yet are planned again.
+The entries of one map are often on neighbouring lines. Each still gets a pull request of its own, so that it can be watched and
+reverted alone. They are opened one after the other, see *Neighbouring edits* under [Durable workflow](#durable-workflow).
 
 ## Safety rules
 
@@ -135,6 +134,20 @@ is still read for 30 days, and if people reopen it the change goes on, unless a 
 that branch has a pull request. If it has, the change becomes `pr_open` with a reason that says it is out of date. If not, the
 change is dropped and its place under `maxOpenPrs` is free again.
 
+**Neighbouring edits.** Git reports a conflict between edits on the same or adjacent lines, and none if one unchanged line lies
+between them. So a proposal is not opened while it is that close to a pull request of ours. It stays `proposed`, its reason names the
+change it waits for, and once that is merged or closed it is planned again if the source has moved.
+
+- It waits for changes in `pr_open`, `regressed` and `revert_open`, and for proposals whose attempt may have left a pull request. Its
+  own attempt is always finished first.
+- Line numbers belong to the commit a change was planned from, so both edits are looked up in the current source, by their text and
+  the blocks around them. If one cannot be found, the proposal does not wait: a pull request whose lines have changed since needs a
+  person anyway.
+- A waiting proposal takes no place under `maxOpenPrs`. Others open meanwhile, so it may have to wait for a place afterwards, and
+  its reason then says so.
+- A revert never waits. If it opens next to an open pull request, or if people reopen a closed one there, the one that is merged
+  second has to be rebased by hand. The same goes for edits by other people.
+
 Metrics that cannot be read before the watch deadline are retried on every tick. After it, one more failure ends the change as
 `inconclusive`.
 
@@ -196,6 +209,7 @@ Dotted lines are ports. `ChangesModule` does not know the modules behind them: w
 - `PlacementService` compares live sizes with the change and keeps the `deployments` table. `HealthService` judges the metrics of
   what is deployed.
 - `ChangeRecorder` moves changes: first the store, then the event.
+- `NeighbourService` finds the open pull request that a proposal has to wait for.
 - `PullRequestService` is the only caller of `ensurePullRequest`.
 
 `scan` runs `ScanService` once and reports what it stored. `explain` does the same and then repeats the steps of the scan for one

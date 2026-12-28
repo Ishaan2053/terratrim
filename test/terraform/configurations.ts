@@ -355,6 +355,15 @@ export const handwritten: Record<string, Files> = {
       'resource "terraform_data" "e_X" {\n  input = [for i in aws_instance.refuse_e_X : i["root_block_device"][0].volume_size]\n}\n',
     ].join(''),
   },
+  'readers with a longer name or a splat': {
+    [main]: [
+      volume('refuse_a', 'each.value', '  for_each = { a = 10 }\n'),
+      'resource "terraform_data" "a_X" {\n  input = resource.aws_ebs_volume.refuse_a_X["a"].size\n}\n',
+      `${volume('b', '11')}resource "terraform_data" "b_X" {\n  input = resource.aws_ebs_volume.b_X.type\n}\n`,
+      locals('c_X = { x = { y = 12 } }') + volume('refuse_c', 'local.c_X.x.y'),
+      'resource "terraform_data" "c_X" {\n  input = local.c_X.*[0].x.y\n}\n',
+    ].join(''),
+  },
   'blocks that repeat over other keys': {
     [main]: [
       locals('sizes_X = { a = 10, b = 11 }'),
@@ -370,12 +379,40 @@ export const handwritten: Record<string, Files> = {
 
 /** What a value in a generated configuration looks like. Objects have a `size` and a `spare`, collections two keys. */
 type Shape = 'size' | 'sizes' | 'object' | 'objects';
+
+/** Ways to read a volume. Only some of them read its size. */
+function readersOf(volume: string, instances: string[] | null): string[] {
+  const reads = ['.size', '.snapshot_id'];
+  if (!instances) {
+    return reads.flatMap((read) => [
+      `${volume}${read}`,
+      `${volume}[*]${read}`,
+      `${volume}.*${read}`,
+      `[${volume}][0]${read}`,
+    ]);
+  }
+  const all = instances.some((index) => index.includes('"')) ? `values(${volume})` : volume;
+  return reads.flatMap((read) => [
+    ...instances.map((index) => `${volume}${index}${read}`),
+    `${all}[*]${read}`,
+    `${all}.*${read}`,
+    `[for x in ${volume} : x${read}]`,
+    `[for k, x in ${volume} : x["${read.slice(1)}"]]`,
+  ]);
+}
+
 const TYPES: Record<Shape, string[]> = {
   size: ['number', 'string'],
   sizes: ['map(number)', 'map(string)', 'map(any)'],
   object: ['object({ size = number, spare = number })', 'object({ size = number, spare = optional(string) })', 'any'],
   objects: ['map(object({ size = number, spare = optional(number, 9) }))', 'map(any)', 'any'],
 };
+
+/** Keys as they are written between quotes. `e\u0301` is what Terraform and we turn into one character. */
+const ODD_KEYS = [
+  ...['b.c', 'b.size', 'x[0]', 'a].size', '[*]', '\\"]', '\\\\', '$${x}', '%%{x}', '$$', '\\u0008\\u000c', '\\n\\t'],
+  ...['é', 'e\u0301', '\\U0001f600', '<&>', '1', '', 'each.key', '\\u00ad'],
+];
 
 /**
  * Modules that call each other, with sizes that travel through variables, locals, maps and `for_each`. Every literal is
@@ -389,7 +426,7 @@ export const generated: fc.Arbitrary<Files> = fc.gen().map((g) => {
   let last = 10;
   const literal = () => (chance(20) ? `"${++last}"` : `${++last}`);
   const keep = () => (chance(8) ? 'keep' : 'v');
-  const keys = ['a', chance(15) ? 'keep' : 'b.c'];
+  const keys = ['a', chance(15) ? 'keep' : chance(40) ? 'b.c' : pick(...ODD_KEYS)];
   const shape = (): Shape => pick('size', 'size', 'sizes', 'object', 'objects');
 
   const depth = pick(0, 1, 1, 2);
@@ -433,6 +470,8 @@ export const generated: fc.Arbitrary<Files> = fc.gen().map((g) => {
       return chance(15) ? pick(`(${name})`, `"\${${name}}"`) : name;
     };
 
+    /** Resources of this module, each with what reads all or one of its instances. */
+    const written: string[] = [];
     let text = '';
     const variables = Array.from({ length: isRoot ? upTo(3) : pick(0, 1, 1, 2) }, (_, i) => {
       const name = `s${i}`;
@@ -460,21 +499,43 @@ export const generated: fc.Arbitrary<Files> = fc.gen().map((g) => {
       names.push({ shape: held, name: `local.l${i}_X` });
     }
     /** Writes a block that is repeated with this chance. `element` is what it can use `each.value` for. */
-    const repeated = (percent: number, element: Shape, write: (meta: string) => string): string => {
+    const repeated = (
+      percent: number,
+      element: Shape,
+      write: (meta: string, instances: string[] | null) => string,
+    ): string => {
       const kind = upTo(99);
       let meta = '';
-      if (kind < 8) meta = '  count = 2\n';
-      else if (kind < 8 + percent) {
+      let instances: string[] | null = null;
+      if (kind < 8) {
+        meta = '  count = 2\n';
+        instances = ['[1]', '.0'];
+      } else if (kind < 8 + percent) {
         const over = pick<Shape | null>(element === 'size' ? 'sizes' : 'objects', 'objects', null);
         const set = pick(keys, keys.slice(0, 1), keys.slice(1)).map((key) => `"${key}"`);
         meta = `  for_each = ${over ? value(over) : `toset([${set.join(', ')}])`}\n`;
+        instances = (over ? keys.map((key) => `"${key}"`) : set).map((key) => `[${key}]`);
         each = { shape: over === 'sizes' ? 'size' : over && 'object' };
       }
-      const block = write(meta);
+      const block = write(meta, instances);
       each = null;
       return block;
     };
-    for (let i = upTo(2); i >= 0; i--) text += repeated(32, 'size', (meta) => volume(`${keep()}${i}`, value(), meta));
+    for (let i = upTo(2); i >= 0; i--) {
+      text += repeated(32, 'size', (meta, instances) => {
+        const name = `${keep()}${i}`;
+        written.push(...readersOf(`${pick('', '', 'resource.')}aws_ebs_volume.${name}_X`, instances));
+        return volume(name, value(), meta);
+      });
+    }
+    if (chance(12)) text += `resource "terraform_data" "size_X" {\n  input = ${pick(...written)}\n}\n`;
+    const maps = names.filter(({ shape: held }) => held === 'sizes' || held === 'objects');
+    if (maps.length > 0 && chance(15)) {
+      const { name, shape: held } = pick(...maps);
+      const step = `["${pick(...keys)}"]${held === 'objects' ? '.size' : ''}`;
+      const splat = pick(`${name}[*]${step}`, `${name}.*[0]${step}`, `[${name}][0]${step}`, `(${name})${step}`);
+      text += `resource "terraform_data" "splat_X" {\n  input = ${splat}\n}\n`;
+    }
     if (names.length > 0 && chance(8)) {
       text += `resource "terraform_data" "reader_X" {\n  input = ${pick(...names).name}\n}\n`;
     }

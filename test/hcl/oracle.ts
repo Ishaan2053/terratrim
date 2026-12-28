@@ -76,10 +76,18 @@ function convertExpression(e: Expression, at: Convert): unknown {
   const out: Record<string, unknown> = {
     kind: e.kind,
     range: at(e.range),
-    references: e.references.map((r) => ({ path: r.path, complete: r.complete, range: at(r.range) })),
+    references: e.references.map((r) => ({
+      path: r.path,
+      complete: r.complete,
+      steps: r.steps.map((step) => (step === null || typeof step === 'string' ? step : convertExpression(step, at))),
+      range: at(r.range),
+    })),
   };
   if ('value' in e) out['value'] = e.value;
   if (e.kind === 'wrapped') out['inner'] = convertExpression(e.inner, at);
+  if (e.kind === 'opaque' && e.call) {
+    out['call'] = { name: e.call.name, args: e.call.args.map((arg) => convertExpression(arg, at)) };
+  }
   // Go leaves out empty lists.
   if (e.kind === 'object' && e.entries.length > 0) {
     out['entries'] = e.entries.map(({ key, value }) => ({ key, value: convertExpression(value, at) }));

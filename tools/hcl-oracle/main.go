@@ -49,7 +49,14 @@ type attribute struct {
 type reference struct {
 	Path     []string `json:"path"`
 	Complete bool     `json:"complete"`
-	Range    rng      `json:"range"`
+	// Names, indexes and null for a splat, as in src/hcl/ast.ts.
+	Steps []any `json:"steps"`
+	Range rng   `json:"range"`
+}
+
+type call struct {
+	Name string  `json:"name"`
+	Args []*expr `json:"args"`
 }
 
 type entry struct {
@@ -65,6 +72,7 @@ type expr struct {
 	Entries    []entry     `json:"entries,omitempty"`
 	Items      []*expr     `json:"items,omitempty"`
 	Inner      *expr       `json:"inner,omitempty"`
+	Call       *call       `json:"call,omitempty"`
 }
 
 func main() {
@@ -163,6 +171,11 @@ func convertExpr(e hclsyntax.Expression) *expr {
 		for _, item := range e.Exprs {
 			out.Items = append(out.Items, convertExpr(item))
 		}
+	case *hclsyntax.FunctionCallExpr:
+		out.Call = &call{Name: e.Name, Args: []*expr{}}
+		for _, arg := range e.Args {
+			out.Call.Args = append(out.Call.Args, convertExpr(arg))
+		}
 	case *hclsyntax.ParenthesesExpr:
 		out.Kind, out.Inner = "wrapped", convertExpr(e.Expression)
 	case *hclsyntax.TemplateWrapExpr:
@@ -231,7 +244,7 @@ func references(e hclsyntax.Expression) []reference {
 			return nil
 		}
 		seen[root] = true
-		ref := reference{Complete: complete, Range: convertRange(link.Range())}
+		ref := reference{Complete: complete, Steps: stepsOf(link), Range: convertRange(link.Range())}
 		for i, step := range root.Traversal {
 			if r, ok := step.(hcl.TraverseRoot); ok && i == 0 {
 				ref.Path = append(ref.Path, r.Name)
@@ -247,4 +260,51 @@ func references(e hclsyntax.Expression) []reference {
 	})
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Range.Start < out[j].Range.Start })
 	return out
+}
+
+// stepsOf lists the whole chain that ends in e, from its root on.
+func stepsOf(e hclsyntax.Expression) []any {
+	switch e := e.(type) {
+	case *hclsyntax.ScopeTraversalExpr:
+		return traversalSteps(e.Traversal)
+	case *hclsyntax.RelativeTraversalExpr:
+		return append(stepsOf(e.Source), traversalSteps(e.Traversal)...)
+	case *hclsyntax.IndexExpr:
+		return append(stepsOf(e.Collection), convertExpr(e.Key))
+	case *hclsyntax.SplatExpr:
+		return append(append(stepsOf(e.Source), nil), stepsOf(e.Each)...)
+	default:
+		// The item of a splat, where its own steps start.
+		return []any{}
+	}
+}
+
+func traversalSteps(traversal hcl.Traversal) []any {
+	out := []any{}
+	for _, step := range traversal {
+		switch step := step.(type) {
+		case hcl.TraverseRoot:
+			out = append(out, step.Name)
+		case hcl.TraverseAttr:
+			out = append(out, step.Name)
+		case hcl.TraverseIndex:
+			out = append(out, convertExpr(literalIndex(step.SrcRange)))
+		}
+	}
+	return out
+}
+
+// literalIndex reads `[0]`, `["a"]` or `.0` again, because a traversal only has the value.
+func literalIndex(r hcl.Range) hclsyntax.Expression {
+	start, end := r.Start, r.End.Byte
+	if src[start.Byte] == '[' {
+		end--
+	}
+	start.Byte++
+	start.Column++
+	index, diags := hclsyntax.ParseExpression(src[start.Byte:end], "", start)
+	if diags.HasErrors() {
+		check(diags)
+	}
+	return index
 }

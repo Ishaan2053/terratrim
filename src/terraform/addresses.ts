@@ -8,7 +8,8 @@ import { unwrap } from './syntax.js';
  */
 export type InstanceKeys = readonly (string | null | undefined)[];
 
-const HCL_ESCAPES: Record<string, string> = { '\\b': '\\u0008', '\\f': '\\u000c' };
+/** Escapes as JSON writes them, and characters that nobody could see in an address. */
+const ESCAPED_OR_INVISIBLE = /\\.|[^\p{L}\p{M}\p{N}\p{P}\p{S} ]/gu;
 
 export function label(path: string[]): string {
   return path.map((name) => `module.${name}`).join('.');
@@ -30,9 +31,18 @@ export function blockName(
 export function indexSuffix(key: string | number | null | undefined): string {
   if (key === null || key === undefined) return '';
   if (typeof key === 'number') return `[${key}]`;
-  // JSON has two escapes that HCL does not know.
-  const quoted = JSON.stringify(key).replace(/\\./g, (pair) => HCL_ESCAPES[pair] ?? pair);
+  const quoted = JSON.stringify(key).replace(ESCAPED_OR_INVISIBLE, escaped);
   return `[${quoted.replace(/([$%])\{/g, '$1$1{')}]`;
+}
+
+/** As Terraform prints it. */
+function escaped(text: string): string {
+  // JSON has two escapes that HCL does not know.
+  if (text === '\\b') return '\\u0008';
+  if (text === '\\f') return '\\u000c';
+  if (text.startsWith('\\')) return text;
+  const code = text.codePointAt(0)!.toString(16);
+  return code.length > 4 ? `\\U${code.padStart(8, '0')}` : `\\u${code.padStart(4, '0')}`;
 }
 
 /** Whether both can mean the same instance. */

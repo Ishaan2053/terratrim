@@ -185,6 +185,7 @@ export class Parser {
           reference?.steps.push(this.node({ kind: 'number', value }, step.start, this.references.length));
         } else if (step.type === '*' && !attributeSplat) {
           attributeSplat = true;
+          reference?.steps.push(null);
         } else {
           this.unexpected(step, 'an attribute name');
         }

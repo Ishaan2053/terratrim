@@ -25,11 +25,13 @@ export function rejectReaders(config: Configuration, { scope, type, name, change
       if (attribute.name === 'depends_on' || ADDRESS_ONLY.has(blocks[0]?.type ?? '')) continue;
       const own = isPostcondition(blocks, type, name);
       for (const reference of attribute.value.references) {
-        const [first, second] = reference.path;
+        // `resource.aws_instance.web` is the same as `aws_instance.web`.
+        const start = reference.path[0] === 'resource' ? 1 : 0;
+        const [first, second] = reference.path.slice(start);
         const read =
           first === type && second === name
-            ? readBy(file, attribute, reference, { depth: 2, repeated, changed })
-            : own && first === 'self'
+            ? readBy(file, attribute, reference, { depth: start + 2, repeated, changed })
+            : own && reference.path[0] === 'self'
               ? readBy(file, attribute, reference, { depth: 1, repeated: false, changed })
               : null;
         if (read === null) continue;
@@ -57,7 +59,7 @@ function isPostcondition([resource, lifecycle, condition]: Block[], type: string
 }
 
 interface Read {
-  /** How many names the object itself takes: two for `aws_instance.web`, one for `self`. */
+  /** How many names the object itself takes: one for `self`, two for `aws_instance.web`, three with `resource.`. */
   depth: number;
   /** Whether the resource has several instances, so that its bare name stands for all of them. */
   repeated: boolean;
@@ -73,7 +75,7 @@ function readBy(
 ): 'attribute' | 'whole' | null {
   const steps = reference.steps.slice(depth);
   // Only a resource has its instances in between. `x["size"]` of a loop variable is an attribute.
-  const index = depth === 2 && typeof steps[0] !== 'string' ? steps.shift() : undefined;
+  const index = depth > 1 && typeof steps[0] !== 'string' ? steps.shift() : undefined;
   const [read] = steps;
   if (typeof read === 'string') return read === changed ? 'attribute' : null;
   if (read !== undefined) return 'whole';

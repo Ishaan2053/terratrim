@@ -11,10 +11,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Sizes in maps are followed: `local.sizes.web`, `local.sizes[each.key]` and `each.value.type`, for resources and modules with
   `for_each`. An instance whose entry holds its own literal is changed alone. Entries that refer to one shared value change together.
 
+### Changed
+
+- Pull requests that edit the same or adjacent lines, such as two entries of one map, are opened one after the other. Before, merging
+  one left the others with a conflict. The status page and the API say what a proposal waits for, a neighbour or the
+  limit, and one that waits for a neighbour takes no place under `maxOpenPrs`.
+
 ### Fixed
 
 - A resource is no longer changed while something else reads its size through a key with a bracket in it, as in
   `aws_ebs_volume.data["a].b"].size`. Before, such a reader could be missed.
+- The same goes for a reader that uses the longer name, as in `resource.aws_ebs_volume.data.size`.
+- Invisible characters in a `for_each` key are written as `\u00ad` in addresses, as Terraform does.
 - Two processes that start at the same moment on a new database no longer make one of them fail with `database is locked`.
 - Hidden `.tf` files such as macOS's `._main.tf` are ignored, as Terraform does. They could make a whole module untraceable.
 - `serve` keeps answering while it scans thousands of resources. Planning thousands of edits could block it for over a minute, and now
