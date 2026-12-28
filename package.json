@@ -1,6 +1,6 @@
 {
   "name": "terratrim",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Cuts AWS costs by fixing your Terraform, then checks that the cut was safe.",
   "license": "MIT",
   "type": "module",

@@ -5,6 +5,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-28
+
+Upgrade from 0.1.0: in the cases under *Fixed*, it could propose an edit that changed more than its pull request said.
+
 ### Added
 
 - Values written as `"${var.size}"` or `(var.size)` are followed. Before, they and everything that shared the value were refused.
