@@ -19,7 +19,8 @@ export function verify(
   insertions: Insertion[],
 ): void {
   const changed = applyEdits(source.files, edits);
-  const next = new Configuration({ ...source, files: fileSet([...source.files, ...changed], source.files) });
+  const files = fileSet([...source.files, ...changed], source.files);
+  const next = new Configuration({ ...source, files }, config.modules);
   const fail = (what: string) => new Refused('untraceable-expression', `The edit could not be verified: ${what}`);
 
   for (const { recommendation } of group) {

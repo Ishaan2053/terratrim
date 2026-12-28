@@ -43,9 +43,11 @@ describe('following a value to its source', () => {
     expect(out.after).toEqual([{ 'main.tf': files['main.tf'].replace(BIG, SMALL) }]);
   });
 
-  it('ignores copies Terraform downloaded, but not files it would merge in', () => {
+  it('ignores copies Terraform downloaded and hidden files, but not files it would merge in', () => {
     const files = { 'main.tf': web(big) };
-    expect(run({ ...files, '.terraform/modules/x/main.tf': 'not { valid' }).after).toHaveLength(1);
+    for (const path of ['.terraform/modules/x/main.tf', '._main.tf', '.a_override.tf']) {
+      expect(run({ ...files, [path]: 'not { valid' }).after, path).toHaveLength(1);
+    }
     for (const path of ['main.tofu', 'extra.tf.json', 'override.tf', 'a_override.tf']) {
       expect(codes(run({ ...files, [path]: '' })), path).toEqual(['untraceable-expression']);
     }

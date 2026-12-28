@@ -25,6 +25,15 @@ export interface PlanOutput {
  * `RootModuleError` if the root module or a configured var file is missing, which would only look like many refusals.
  */
 export function planEdits(input: PlanInput): PlanOutput {
+  const steps = planInSteps(input);
+  for (;;) {
+    const step = steps.next();
+    if (step.done) return step.value;
+  }
+}
+
+/** `planEdits` with a stop after every recommendation and every plan, because thousands of them take seconds. */
+export function* planInSteps(input: PlanInput): Generator<void, PlanOutput> {
   checkRootModule(input);
   const config = new Configuration(input);
   const drafter = new Drafter(config, input.resources, input.recommendations);
@@ -37,6 +46,7 @@ export function planEdits(input: PlanInput): PlanOutput {
     const draft = attempt(() => drafter.draft(recommendation));
     if (draft instanceof Refused) refuse(recommendation, draft);
     else drafts.push(draft);
+    yield;
   }
 
   // A shared value can only change if every resource behind it can, so one refusal may cause others.
@@ -59,6 +69,7 @@ export function planEdits(input: PlanInput): PlanOutput {
     const plan = attempt(() => combine(config, input, group));
     if (plan instanceof Refused) for (const draft of group) refuse(draft.recommendation, plan);
     else plans.push({ recommendations: withCaveats(config, group), plan });
+    yield;
   }
   return { plans, refusals };
 }
@@ -98,25 +109,20 @@ function withCaveats(config: Configuration, group: Draft[]): Recommendation[] {
 
 /** Drafts that share an edit or a resource belong in one pull request. */
 function groupDrafts(drafts: Draft[]): Draft[][] {
-  const groups: { ids: Set<string>; drafts: Draft[] }[] = [];
-  for (const draft of drafts) {
+  const groups = new Set<{ ids: string[]; members: number[] }>();
+  const groupOf = new Map<string, { ids: string[]; members: number[] }>();
+  for (const [index, draft] of drafts.entries()) {
+    const own = [...[draft.recommendation.resource, ...draft.affected].map(keyOf), ...draft.edits.map(placeOf)];
+    const joined = new Set(own.flatMap((id) => groupOf.get(id) ?? []));
     const merged = {
-      ids: new Set([
-        ...[draft.recommendation.resource, ...draft.affected].map(keyOf),
-        ...draft.edits.map((edit) => placeOf(edit)),
-      ]),
-      drafts: [draft],
+      ids: [...new Set([...own, ...[...joined].flatMap(({ ids }) => ids)])],
+      members: [...[...joined].flatMap(({ members }) => members), index],
     };
-    for (let i = groups.length - 1; i >= 0; i--) {
-      const group = groups[i]!;
-      if (![...merged.ids].some((id) => group.ids.has(id))) continue;
-      for (const id of group.ids) merged.ids.add(id);
-      merged.drafts.unshift(...group.drafts);
-      groups.splice(i, 1);
-    }
-    groups.push(merged);
+    for (const group of joined) groups.delete(group);
+    groups.add(merged);
+    for (const id of merged.ids) groupOf.set(id, merged);
   }
-  return groups.map((group) => group.drafts);
+  return [...groups].map(({ members }) => members.sort((a, b) => a - b).map((index) => drafts[index]!));
 }
 
 function combine(config: Configuration, input: PlanInput, group: Draft[]): PlannedEdit {

@@ -41,7 +41,8 @@ const RAW: Record<string, { metric: MetricName; stat: string; from: (v: number, 
  */
 export class FakeAws {
   private readonly server: Server;
-  readonly calls = new Set<string>();
+  /** How often each call was made. */
+  readonly calls = new Map<string, number>();
 
   constructor(
     private readonly world: SimWorld,
@@ -70,6 +71,10 @@ export class FakeAws {
     this.server.close();
   }
 
+  private count(action: string): void {
+    this.calls.set(action, (this.calls.get(action) ?? 0) + 1);
+  }
+
   private async answer(
     method: string,
     url: string,
@@ -78,21 +83,21 @@ export class FakeAws {
   ): Promise<{ type: string; body: string }> {
     const xml = (text: string) => ({ type: 'text/xml', body: text });
     if (method === 'GET') {
-      this.calls.add('GetObject');
+      this.count('GetObject');
       const content = this.objects[decodeURIComponent(url.split('?')[0]!)];
       if (content === undefined) throw new Error(`no object at ${url}`);
       return { type: 'application/octet-stream', body: content };
     }
     if (target) {
       const action = target.split('.')[1]!;
-      this.calls.add(action);
+      this.count(action);
       const input = JSON.parse(body);
       const output = action === 'ListMetrics' ? await this.listMetrics(input) : await this.getMetricData(action, input);
       return { type: 'application/x-amz-json-1.0', body: JSON.stringify(output) };
     }
     const form = new URLSearchParams(body);
     const action = form.get('Action')!;
-    this.calls.add(action);
+    this.count(action);
     if (action === 'DescribeInstances') {
       const { live, tags, id, sizedAt } = await this.describe(form.get('InstanceId.1')!);
       return xml(

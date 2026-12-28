@@ -23,7 +23,6 @@ export class ModuleCalls {
 
   constructor(private readonly modules: ModuleReader) {
     for (const dir of modules.pathsByDir.keys()) {
-      if (dir.split('/').includes('.terraform')) continue;
       for (const source of this.sourcesIn(dir)) {
         const target = localSource(source, dir);
         if (target !== null) this.callers.set(target, (this.callers.get(target) ?? new Set()).add(dir));

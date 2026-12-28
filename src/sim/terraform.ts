@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { StateSource } from '../core/ports.js';
-import type { ManagedResource, ResourceKind } from '../core/types.js';
+import type { FileSet, ManagedResource, ResourceKind } from '../core/types.js';
 import { nestedBlock, sourceName } from '../terraform/root-volume.js';
 import { parseState } from '../terraform/state.js';
 import { resolveAttribute } from '../terraform/trace.js';
@@ -30,6 +30,7 @@ type Attributes = Record<string, unknown>;
  */
 export class SimTerraform {
   readonly #document: z.infer<typeof stateDocument>;
+  #applied: FileSet | null = null;
   readonly stateSource: StateSource = { load: async () => [structuredClone(this.#document)] };
 
   constructor(
@@ -47,12 +48,16 @@ export class SimTerraform {
   /** Returns a line per changed attribute. */
   apply(): string[] {
     const { repo, rootDir, varFiles } = this.source;
+    const { files } = repo;
+    // The simulation applies every hour, and only this writes to the state.
+    if (files === this.#applied) return [];
+    this.#applied = files;
     const log: string[] = [];
     for (const resource of this.resources()) {
       const recorded = this.#attributes(resource);
       const changes: Record<string, string | number> = {};
       for (const name of SIZED[resource.kind]) {
-        const wanted = resolveAttribute({ files: repo.files, rootDir, varFiles }, resource, name);
+        const wanted = resolveAttribute({ files, rootDir, varFiles }, resource, name);
         const key = sourceName(resource, name);
         // An expression we cannot follow is one that nobody edited, so the resource stays as it is.
         if (wanted.kind === 'unknown') continue;

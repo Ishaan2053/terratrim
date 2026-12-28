@@ -1,7 +1,6 @@
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { afterAll, expect, it } from 'vitest';
+import { randomUUID } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import { expect, it } from 'vitest';
 import { LEASE_MS } from '../../src/changes/workflow-lease.js';
 import { loadConfig } from '../../src/configuration/config.js';
 import { type ChangeState, TERMINAL_STATES } from '../../src/core/lifecycle.js';
@@ -13,14 +12,17 @@ import { SqliteChangeStore } from '../../src/persistence/sqlite-change-store.js'
 import { createWorkflow } from '../support/workflow.js';
 import { config, HOUR, portsOf, simplified, World } from './world.js';
 
-const dir = mkdtempSync(join(tmpdir(), 'terratrim-crash-'));
-let files = 0;
-afterAll(() => rmSync(dir, { recursive: true, force: true }));
-
 const appConfig = loadConfig({}, import.meta.dirname);
 const NOTIFIED: readonly ChangeState[] = appConfig.webhookStates;
 
-export const freshPath = () => join(dir, `${files++}.db`);
+/**
+ * A database that keeps what was committed, like a file, for as long as `keeper` is open. Creating thousands of files was most
+ * of the time of these tests. That a file survives a restart is tested in `test/persistence` and `test/sim`.
+ */
+function memoryDisk() {
+  const path = `file:${randomUUID()}?mode=memory&cache=shared`;
+  return { path, keeper: new DatabaseSync(path) };
+}
 
 class Killed extends Error {}
 
@@ -108,7 +110,7 @@ function storyOf({ regress }: Scenario): Story {
 
 /** Runs until the change is finished, restarting on the same database whenever the process dies. */
 async function live(scenario: Scenario, killAt: number, { world, act }: Story = storyOf(scenario)) {
-  const path = freshPath();
+  const { path, keeper } = memoryDisk();
   const killer = new Killer(killAt);
   const open = () => new SqliteChangeStore(path, { sync: false, notify: NOTIFIED });
   let store = open();
@@ -184,6 +186,7 @@ async function live(scenario: Scenario, killAt: number, { world, act }: Story = 
     .filter(({ from, to }) => from !== to && NOTIFIED.includes(to));
   const { pending } = store.outbox.counts();
   store.close();
+  keeper.close();
   return { world, killer, changes, events, notifications: { received, announced, pending } };
 }
 

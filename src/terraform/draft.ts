@@ -1,7 +1,7 @@
 import { Refused } from '../core/refused.js';
 import type { AttributeChange, ManagedResource, Recommendation, SourceEdit, TraceHop } from '../core/types.js';
 import type { Attribute, HclFile } from '../hcl/ast.js';
-import { blockName, keyOf, list, samePath } from './addresses.js';
+import { blockName, keyOf, list } from './addresses.js';
 import { type Configuration, findPlace, type Holder, type Literal, type Place } from './configuration.js';
 import { consumersOf } from './consumers.js';
 import { render, sameValue } from './literals.js';
@@ -28,7 +28,8 @@ export interface Draft {
 }
 
 export class Drafter {
-  private readonly resources = new Map<string, ManagedResource>();
+  /** By block name without the nested part. Only the exact block matters, and there can be thousands of others. */
+  private readonly described: ReadonlyMap<string, ManagedResource[]>;
   private readonly recommendations: Map<string, Recommendation>;
 
   constructor(
@@ -36,9 +37,8 @@ export class Drafter {
     resources: ManagedResource[],
     recommendations: Recommendation[],
   ) {
-    for (const r of [...resources, ...recommendations.map((x) => x.resource)]) {
-      this.resources.set(keyOf(r), r);
-    }
+    const known = new Map([...resources, ...recommendations.map((x) => x.resource)].map((r) => [keyOf(r), r]));
+    this.described = Map.groupBy(known.values(), (r) => blockName(r.modulePath, r.type, r.name, null));
     this.recommendations = new Map(recommendations.map((r) => [keyOf(r.resource), r]));
   }
 
@@ -126,9 +126,7 @@ export class Drafter {
     draft.holders.push(holder);
     const disagree: string[] = [];
     for (const { scope, type, name, nested, attribute } of consumersOf(this.config, holder)) {
-      const described = [...this.resources.values()].filter(
-        (r) => r.type === type && r.name === name && samePath(r.modulePath, scope.path),
-      );
+      const described = this.described.get(blockName(scope.path, type, name, null)) ?? [];
       const instances = described.filter((r) => nestedBlock(r) === nested);
       // State can list an instance without saying which volume is its root. The edit would change that one unseen.
       if (instances.length === 0 || instances.length < described.length - instances.length) {

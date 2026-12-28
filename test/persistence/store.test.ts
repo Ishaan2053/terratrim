@@ -1,7 +1,9 @@
+import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { Worker } from 'node:worker_threads';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { type ChangeState, LIFECYCLE, TERMINAL_STATES } from '../../src/core/lifecycle.js';
 import { type Change, METRIC_NAMES } from '../../src/core/types.js';
@@ -291,6 +293,24 @@ describe('SqliteChangeStore', () => {
       { key, resourceId: 'i-1', deployedAt: 7000, runningSince: 7000, missingSince: null, rolledBack: false },
     ]);
     for (const id of ['merged', 'broken']) expect(store.deployments(id)).toEqual([]);
+  });
+
+  it('waits for another process that is creating the same database', async () => {
+    // In a thread, because opening blocks this one.
+    const other = new Worker(
+      `const { DatabaseSync } = require('node:sqlite');
+       const { parentPort, workerData } = require('node:worker_threads');
+       const db = new DatabaseSync(workerData);
+       db.exec('BEGIN IMMEDIATE');
+       parentPort.postMessage('locked');
+       setTimeout(() => db.close(), 200);`,
+      { eval: true, workerData: join(dir, 'new.db') },
+    );
+    await once(other, 'message');
+    const store = new SqliteChangeStore(join(dir, 'new.db'));
+    expect(store.list()).toEqual([]);
+    store.close();
+    await once(other, 'exit');
   });
 
   it('refuses a database written by a newer version', () => {

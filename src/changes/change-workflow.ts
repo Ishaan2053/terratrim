@@ -1,4 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { Pace } from '../core/concurrency.js';
 import { HANDLED_STATES } from '../core/lifecycle.js';
 import { CHANGE_STORE, type ChangeStore } from '../core/ports.js';
 import { messageOf } from '../core/values.js';
@@ -29,7 +30,9 @@ export class ChangeWorkflow {
     const reads = this.reads.create();
     const ids = this.store.ids(HANDLED_STATES);
     let failed = 0;
+    const pace = new Pace();
     for (const id of ids) {
+      await pace.pause();
       this.lease.renew();
       try {
         const change = this.store.get(id);

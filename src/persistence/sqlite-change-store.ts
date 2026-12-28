@@ -107,6 +107,9 @@ const MIGRATIONS = [
    ) STRICT;`,
 ];
 
+const BUSY_TIMEOUT_MS = 5_000;
+const SQLITE_BUSY = 5;
+
 const stateSchema = z.enum(STATES);
 const scalar = z.union([z.string(), z.number()]);
 
@@ -240,7 +243,8 @@ export class SqliteChangeStore implements ChangeStore, OnApplicationShutdown {
     this.#db = new DatabaseSync(path);
     this.outbox = new SqliteOutbox(this.#db, options.notify);
     try {
-      this.#db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
+      this.#db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}; PRAGMA foreign_keys = ON;`);
+      this.#useWriteAheadLog();
       if (options.sync === false) this.#db.exec('PRAGMA synchronous = OFF');
       this.#migrate();
     } catch (error) {
@@ -493,6 +497,21 @@ export class SqliteChangeStore implements ChangeStore, OnApplicationShutdown {
 
   releaseLease(owner: string): void {
     this.#transaction(() => this.#run('DELETE FROM lease WHERE owner = ?', owner));
+  }
+
+  /** Unlike other statements, this one can fail at once when another process is just creating the database. */
+  #useWriteAheadLog(): void {
+    const deadline = performance.now() + BUSY_TIMEOUT_MS;
+    for (;;) {
+      try {
+        this.#db.exec('PRAGMA journal_mode = WAL');
+        return;
+      } catch (error) {
+        const busy = error instanceof Error && 'errcode' in error && error.errcode === SQLITE_BUSY;
+        if (!busy || performance.now() > deadline) throw error;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+      }
+    }
   }
 
   #migrate(): void {

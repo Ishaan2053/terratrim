@@ -1,4 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { mapLimit, PARALLEL_READS, Pace } from '../core/concurrency.js';
 import { ACTIVE_STATES, type ChangeState, TERMINAL_STATES } from '../core/lifecycle.js';
 import { CHANGE_STORE, type ChangeStore, CLOCK, type Clock, FORGE, type Forge } from '../core/ports.js';
 import type { Change, ManagedResource, Recommendation, Refusal, RuleResult } from '../core/types.js';
@@ -16,7 +17,6 @@ import type { RunSummary } from './run-summary.js';
 import { SourcePlanner } from './source-planner.js';
 import { WorkflowLease } from './workflow-lease.js';
 
-const PARALLEL_READS = 8;
 /** People said no, or the size proved too small. Asking again would be noise. */
 const REJECTED_STATES: readonly ChangeState[] = ['closed', 'reverted', 'revert_closed'];
 
@@ -56,32 +56,33 @@ export class ScanService {
     const idle = resources.filter((resource) => !busy.has(resource.address));
     const { recommendations, refusals } = await this.evaluateAll(idle);
     // Every resource is passed, not only the idle ones, so the planner can see who else shares a value.
-    const planned = this.planner.plan({ files, resources, recommendations });
+    const planned = await this.planner.plan({ files, resources, recommendations });
     const { candidates, belowMinimum } = this.toCandidates(planned.plans, baseCommit);
 
     this.lease.renew();
     this.store.saveRefusals([...refusals, ...planned.refusals, ...belowMinimum], this.clock.now());
-    this.propose(candidates);
+    await this.propose(candidates);
     return { checked: idle.length, failed: refusals.filter(({ code }) => code === 'evaluation-failed').length };
   }
 
   private async evaluateAll(resources: ManagedResource[]) {
     const recommendations: Recommendation[] = [];
     const refusals: Refusal[] = [];
-    for (let start = 0; start < resources.length; start += PARALLEL_READS) {
-      this.lease.renew();
-      const batch = resources.slice(start, start + PARALLEL_READS);
-      for (const result of await Promise.all(batch.map((resource) => this.evaluateSafely(resource)))) {
-        if (result.ok) recommendations.push(result.recommendation);
-        else refusals.push(result.refusal);
-      }
+    const resizes = this.evaluator.resizes();
+    const results = await mapLimit(resources, PARALLEL_READS, (resource, index) => {
+      if (index % PARALLEL_READS === 0) this.lease.renew();
+      return this.evaluateSafely(resource, resizes);
+    });
+    for (const result of results) {
+      if (result.ok) recommendations.push(result.recommendation);
+      else refusals.push(result.refusal);
     }
     return { recommendations, refusals };
   }
 
-  private async evaluateSafely(resource: ManagedResource): Promise<RuleResult> {
+  private async evaluateSafely(resource: ManagedResource, resizes: ReadonlyMap<string, number>): Promise<RuleResult> {
     try {
-      return await this.evaluator.evaluate(resource);
+      return await this.evaluator.evaluate(resource, resizes);
     } catch (error) {
       const { address } = resource;
       const detail = `Could not be evaluated: ${messageOf(error)}`;
@@ -126,7 +127,7 @@ export class ScanService {
     return { candidates, belowMinimum };
   }
 
-  private propose(candidates: Change[]): void {
+  private async propose(candidates: Change[]): Promise<void> {
     const { dryRun, maxOpenPrs } = this.options;
     // Read again: a long scan may have outlived the list it started from.
     const taken = this.busyAddresses();
@@ -135,7 +136,9 @@ export class ScanService {
     let slots = dryRun ? Infinity : maxOpenPrs - this.store.ids(['proposed', 'pr_open']).length;
     let postponed = 0;
     let declined = 0;
+    const pace = new Pace();
     for (const change of candidates) {
+      await pace.pause();
       if (change.plan.affected.some((address) => taken.has(address))) continue;
       if (decisions(change.recommendations).some((decision) => rejected.has(decision))) declined++;
       else if (slots <= 0) postponed++;

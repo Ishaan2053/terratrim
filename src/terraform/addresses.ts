@@ -13,10 +13,6 @@ export function keyOf(resource: ManagedResource): string {
   return JSON.stringify([resource.address, resource.region, resource.id]);
 }
 
-export function samePath(a: string[], b: string[]): boolean {
-  return a.length === b.length && a.every((name, i) => name === b[i]);
-}
-
 export function list(addresses: string[]): string {
   const unique = [...new Set(addresses)].sort(compare);
   const shown = unique.slice(0, 5).join(', ');

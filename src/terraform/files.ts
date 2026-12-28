@@ -3,9 +3,10 @@ import type { FileSet, UnreadFile } from '../core/types.js';
 /**
  * Files that can affect a Terraform configuration. Some of them (`*.tf.json`, `*.tfvars.json`, `*.tofu`) are never
  * edited or parsed, but the tracer must see that they exist, because they can override what it reads elsewhere.
+ * Terraform ignores hidden files such as macOS's `._main.tf`, but not hidden var files.
  */
 export function isTerraformPath(path: string): boolean {
-  return /\.(tf|tofu|tfvars)(\.json)?$/.test(path) && !path.split('/').includes('.terraform');
+  return /(\.tfvars|(^|\/)[^./][^/]*\.(tf|tofu))(\.json)?$/.test(path) && !path.split('/').includes('.terraform');
 }
 
 /** The ones that configure a module, as opposed to setting variables. */

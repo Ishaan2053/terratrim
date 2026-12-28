@@ -1,4 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { mapLimit, PARALLEL_READS } from '../core/concurrency.js';
 import { CHANGE_STORE, type ChangeStore } from '../core/ports.js';
 import type { Change } from '../core/types.js';
 import { DomainEvents } from '../events/domain-events.js';
@@ -31,13 +32,11 @@ export class ProposalRefresher {
     const files = await reads.files(head);
     const resources = await reads.resources();
     const addresses = new Set(change.recommendations.map(({ resource }) => resource.address));
-    const results = await Promise.all(
-      resources
-        .filter((resource) => addresses.has(resource.address))
-        .map((resource) => this.evaluator.evaluate(resource)),
-    );
+    const resizes = this.evaluator.resizes();
+    const covered = resources.filter((resource) => addresses.has(resource.address));
+    const results = await mapLimit(covered, PARALLEL_READS, (resource) => this.evaluator.evaluate(resource, resizes));
     const recommendations = results.flatMap((result) => (result.ok ? [result.recommendation] : []));
-    const planned = this.planner.plan({ files, resources, recommendations });
+    const planned = await this.planner.plan({ files, resources, recommendations });
     const wanted = targets(change.recommendations).join('\n');
     const match = planned.plans.find((item) => targets(item.recommendations).join('\n') === wanted);
 

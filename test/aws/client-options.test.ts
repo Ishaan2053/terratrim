@@ -42,6 +42,10 @@ it('gives up on an answer that stalls after its headers', async () => {
   await expect(read()).rejects.toThrow();
 });
 
+it('slows down when AWS limits the rate, instead of giving up on some resources', () => {
+  expect(new EC2Client(clientOptions('us-east-1')).config.retryMode).toBe('adaptive');
+});
+
 it('is what AwsCloud uses', async () => {
   const seen: unknown[] = [];
   vi.spyOn(EC2Client.prototype, 'send').mockImplementation(async function (this: EC2Client) {

@@ -1,4 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { mapLimit, PARALLEL_READS } from '../core/concurrency.js';
 import { CHANGE_STORE, type ChangeStore, CLOCK, CLOUD, type Clock, type Cloud } from '../core/ports.js';
 import { HOUR_MS } from '../core/time.js';
 import type { AttributeChange, Change, Deployment, ManagedResource, Recommendation } from '../core/types.js';
@@ -24,17 +25,15 @@ export class PlacementService {
 
   async locate(change: Change, reads: RunReads): Promise<PlacedResource[]> {
     const known = new Map(this.store.deployments(change.id).map((item) => [item.key, item]));
-    const places = await Promise.all(
-      change.recommendations.map((item) => {
-        // Another workspace can have the same address, so what belongs to the rest of the change is not a replacement.
-        const others = change.recommendations.filter((other) => other !== item).map(({ resource }) => resource);
-        const taken = others.flatMap((other) => [
-          keyOf(other),
-          keyOf({ ...other, id: known.get(keyOf(other))?.resourceId ?? other.id }),
-        ]);
-        return this.locateOne(item, known.get(keyOf(item.resource)), new Set(taken), reads);
-      }),
-    );
+    const places = await mapLimit(change.recommendations, PARALLEL_READS, (item) => {
+      // Another workspace can have the same address, so what belongs to the rest of the change is not a replacement.
+      const others = change.recommendations.filter((other) => other !== item).map(({ resource }) => resource);
+      const taken = others.flatMap((other) => [
+        keyOf(other),
+        keyOf({ ...other, id: known.get(keyOf(other))?.resourceId ?? other.id }),
+      ]);
+      return this.locateOne(item, known.get(keyOf(item.resource)), new Set(taken), reads);
+    });
     const news = places
       .map(({ deployment }) => deployment)
       .filter((item) => !sameDeployment(item, known.get(item.key)));

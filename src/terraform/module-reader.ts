@@ -28,11 +28,14 @@ export class ModuleReader {
 
   readonly unread: NonNullable<FileSet['unread']>;
 
-  constructor(readonly files: FileSet) {
+  /** What `before` knows about a file or directory is used again if its content is the same. */
+  constructor(
+    readonly files: FileSet,
+    private readonly before?: ModuleReader,
+  ) {
     this.unread = files.unread ?? new Map();
-    this.pathsByDir = Map.groupBy(
-      [...files.keys(), ...[...this.unread.keys()].filter(isTerraformPath)].sort(),
-      (path) => posix.dirname(path),
+    this.pathsByDir = Map.groupBy([...files.keys(), ...this.unread.keys()].filter(isTerraformPath).sort(), (path) =>
+      posix.dirname(path),
     );
   }
 
@@ -71,8 +74,9 @@ export class ModuleReader {
         const reason = this.unread.get(path)?.reason ?? 'missing';
         throw new Refused('untraceable-expression', `${path} is ${reason} and is not read`);
       }
+      result = this.before?.content(path) === content ? this.before.parsed.get(path) : undefined;
       try {
-        result = parseHcl(path, content);
+        result ??= parseHcl(path, content);
       } catch (error) {
         if (!(error instanceof HclSyntaxError)) throw error;
         result = new Refused('parse-error', error.message);
@@ -86,11 +90,21 @@ export class ModuleReader {
   dir(dir: string): ModuleDir {
     let result = this.dirs.get(dir);
     if (!result) {
-      result = attempt(() => this.readDir(dir));
+      const known = this.isUnchanged(dir) ? this.before?.dirs.get(dir) : undefined;
+      result = known ?? attempt(() => this.readDir(dir));
       this.dirs.set(dir, result);
     }
     if (result instanceof Refused) throw result;
     return result;
+  }
+
+  private isUnchanged(dir: string): boolean {
+    const paths = this.pathsByDir.get(dir) ?? [];
+    const before = this.before?.pathsByDir.get(dir) ?? [];
+    return (
+      paths.length === before.length &&
+      paths.every((path, i) => path === before[i] && this.content(path) === this.before?.content(path))
+    );
   }
 
   private readDir(dir: string): ModuleDir {

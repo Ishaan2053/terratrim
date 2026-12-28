@@ -1,10 +1,19 @@
-import { describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Forge } from '../../src/core/ports.js';
 import { SqliteChangeStore } from '../../src/persistence/sqlite-change-store.js';
-import { freshPath, HAPPY, people, REVERT } from './crash.js';
+import { HAPPY, people, REVERT } from './crash.js';
 import { HOUR, World, workflowFor } from './world.js';
 
 describe('two processes on one database', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'terratrim-concurrent-'));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
   it.each([
     { regress: false, brokenLease: false },
     { regress: true, brokenLease: false },
@@ -14,7 +23,7 @@ describe('two processes on one database', () => {
     const world = new World();
     if (regress) world.smallCpu = 99;
     world.pause = () => new Promise((resolve) => setImmediate(resolve));
-    const path = freshPath();
+    const path = join(dir, 'changes.db');
     const stores = [new SqliteChangeStore(path, { sync: false }), new SqliteChangeStore(path, { sync: false })];
     if (brokenLease) for (const store of stores) store.acquireLease = () => true;
     let opened = 0;

@@ -22,27 +22,32 @@ export class ResourceEvaluator {
     @Inject(WORKFLOW_OPTIONS) private readonly options: WorkflowOptions,
   ) {}
 
-  async evaluate(resource: ManagedResource): Promise<RuleResult> {
+  /** `resizes` spares whoever evaluates many resources from reading every finished change for each of them. */
+  async evaluate(resource: ManagedResource, resizes = this.resizes()): Promise<RuleResult> {
     const { lookbackDays, periodSeconds } = this.options;
     const to = this.clock.now();
     const lookback = { from: to - lookbackDays * DAY_MS, to };
-    const { changedAt, knownFrom } = await this.cloud.sizeHistory(resource, lookback, periodSeconds);
-    // Percentages measured on another size would be projected as if they came from this one.
-    const from = Math.max(lookback.from, changedAt ?? 0, this.lastResize(resource.address));
-    const [tags, series] = await Promise.all([
+    const [{ changedAt, knownFrom }, tags] = await Promise.all([
+      this.cloud.sizeHistory(resource, lookback, periodSeconds),
       this.cloud.tags(resource),
-      this.cloud.metrics(resource, this.analysis.metricsFor(resource.kind), { from, to }, periodSeconds),
     ]);
+    // Percentages measured on another size would be projected as if they came from this one.
+    const from = Math.max(lookback.from, changedAt ?? 0, resizes.get(resource.address) ?? 0);
+    const metrics = this.analysis.metricsFor(resource.kind);
+    const series = await this.cloud.metrics(resource, metrics, { from, to }, periodSeconds);
     const certain = { from: Math.max(from, knownFrom), to };
     return this.analysis.evaluate({ resource, tags, series, range: { from, to }, certain });
   }
 
-  /** From our own record: AWS forgets sooner than we look back. */
-  private lastResize(address: string): number {
-    const times = this.store
-      .list({ states: [...KEPT_STATES, ...UNDONE_STATES] })
-      .filter(({ recommendations }) => recommendations.some(({ resource }) => resource.address === address))
-      .map(({ state, deployedAt, updatedAt }) => (UNDONE_STATES.includes(state) ? updatedAt : (deployedAt ?? 0)));
-    return Math.max(0, ...times);
+  /** When each address was last resized, from our own record: AWS forgets sooner than we look back. */
+  resizes(): ReadonlyMap<string, number> {
+    const latest = new Map<string, number>();
+    for (const change of this.store.list({ states: [...KEPT_STATES, ...UNDONE_STATES] })) {
+      const at = UNDONE_STATES.includes(change.state) ? change.updatedAt : (change.deployedAt ?? 0);
+      for (const { resource } of change.recommendations) {
+        latest.set(resource.address, Math.max(at, latest.get(resource.address) ?? 0));
+      }
+    }
+    return latest;
   }
 }

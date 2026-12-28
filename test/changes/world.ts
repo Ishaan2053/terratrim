@@ -239,7 +239,7 @@ export class World {
   readonly planner: Pick<SourcePlanner, 'check' | 'plan' | 'consumers'> = {
     check: () => {},
     consumers: (_head, _base, plan) => ({ addresses: plan.affected, problems: [] }),
-    plan: ({ files, recommendations }) => {
+    plan: async ({ files, recommendations }) => {
       const refusals: Refusal[] = [];
       const plans = recommendations.flatMap((item) => {
         const found = sourceType(files, item.resource.name);

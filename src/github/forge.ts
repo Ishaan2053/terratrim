@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
 import type { Octokit } from '@octokit/rest';
+import { mapLimit } from '../core/concurrency.js';
 import { BranchUnusableError, type Forge, type OpenPullRequest, type PullRequest } from '../core/ports.js';
 import type { FileSet, UnreadFile } from '../core/types.js';
 import { decodeText, fileSet, isTerraformPath, symbolicLink, tooLarge } from '../terraform/files.js';
@@ -120,7 +121,7 @@ export class GitHubForge implements Forge {
 
     const unique = new Map([...readable, ...links].map((e) => [e.sha, e.path]));
     const blobs = new Map<string, string | UnreadFile>();
-    await eachLimit([...unique], concurrency, async ([sha, path]) => {
+    await mapLimit([...unique], concurrency, async ([sha, path]) => {
       blobs.set(sha, this.blobs.get(sha) ?? (await this.readBlob(sha, path)));
     });
     this.blobs = blobs;
@@ -338,7 +339,7 @@ export class GitHubForge implements Forge {
     let level = [{ sha: root, prefix: '' }];
     while (level.length > 0) {
       const next: typeof level = [];
-      await eachLimit(level, concurrency, async ({ sha, prefix }) => {
+      await mapLimit(level, concurrency, async ({ sha, prefix }) => {
         const full = await read(sha, true);
         if (!full.truncated) {
           for (const e of full.entries) out.push({ ...e, path: prefix + e.path });
@@ -522,22 +523,4 @@ function blobSha(bytes: Buffer, length: number): string {
     .update(`blob ${bytes.length}\0`)
     .update(bytes)
     .digest('hex');
-}
-
-/** Runs `work` with bounded concurrency and starts nothing new after a failure. */
-async function eachLimit<T>(items: readonly T[], limit: number, work: (item: T) => Promise<void>): Promise<void> {
-  const queue = items.values();
-  let failed = false;
-  const worker = async () => {
-    for (const item of queue) {
-      if (failed) return;
-      try {
-        await work(item);
-      } catch (error) {
-        failed = true;
-        throw error;
-      }
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
 }

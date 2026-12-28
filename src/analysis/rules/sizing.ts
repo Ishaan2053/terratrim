@@ -106,15 +106,19 @@ export function load({ series, range, gapsAllowed }: CostRuleInput, metric: Metr
       `${metric} covers ${Math.floor(coverage * 100)}% of the period, needs ${MIN_COVERAGE * 100}%`,
     );
   }
-  const sorted = values.toSorted((a, b) => a - b);
+  // Typed arrays sort by number without a callback. This and the loops below run for thousands of points per metric.
+  const sorted = Float64Array.from(values).sort();
   const perHour = Math.max(1, Math.round(3600 / found.periodSeconds));
   let held = sorted[0]!;
   let busiestHour = sorted[0]!;
   for (let i = 0; i + SUSTAINED_POINTS <= values.length; i++) {
-    held = Math.max(held, Math.min(...values.slice(i, i + SUSTAINED_POINTS)));
+    let lowest = values[i]!;
+    for (let j = i + 1; j < i + SUSTAINED_POINTS; j++) lowest = Math.min(lowest, values[j]!);
+    held = Math.max(held, lowest);
   }
   for (let i = 0; i + perHour <= values.length; i++) {
-    const sum = values.slice(i, i + perHour).reduce((total, value) => total + value, 0);
+    let sum = 0;
+    for (let j = i; j < i + perHour; j++) sum += values[j]!;
     busiestHour = Math.max(busiestHour, sum / perHour);
   }
   return {

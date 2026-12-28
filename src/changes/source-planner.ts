@@ -1,8 +1,9 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { Pace } from '../core/concurrency.js';
 import type { FileSet, PlannedEdit } from '../core/types.js';
 import { type ConsumerSearch, findConsumers } from '../terraform/find-consumers.js';
 import { checkRootModule } from '../terraform/root-module.js';
-import { type PlanInput, type PlanOutput, planEdits } from '../terraform/trace.js';
+import { type PlanInput, type PlanOutput, planInSteps } from '../terraform/trace.js';
 import { WORKFLOW_OPTIONS, type WorkflowOptions } from './changes.module-definition.js';
 
 /** Finds the edits that make recommendations true, in the root module this process is configured for. */
@@ -16,9 +17,15 @@ export class SourcePlanner {
     checkRootModule({ files, rootDir, varFiles });
   }
 
-  plan(input: Omit<PlanInput, 'rootDir' | 'varFiles'>): PlanOutput {
+  async plan(input: Omit<PlanInput, 'rootDir' | 'varFiles'>): Promise<PlanOutput> {
     const { rootDir, varFiles } = this.options;
-    return planEdits({ ...input, rootDir, varFiles });
+    const steps = planInSteps({ ...input, rootDir, varFiles });
+    const pace = new Pace();
+    for (;;) {
+      const step = steps.next();
+      if (step.done) return step.value;
+      await pace.pause();
+    }
   }
 
   /** The resources that use the edited values in `head`, which can be more than when they were planned in `base`. */

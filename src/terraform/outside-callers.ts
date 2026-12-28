@@ -57,7 +57,7 @@ function rejectLinks(config: Configuration, file: string, reaching: Iterable<str
 function rejectOtherRoots(config: Configuration, { file, name }: Holder): void {
   if (isWithin(file, config.root.dir)) return;
   for (const dir of config.modules.pathsByDir.keys()) {
-    if (dir.split('/').includes('.terraform') || isOurs(config, dir) || config.calls.isCalled(dir)) continue;
+    if (isOurs(config, dir) || config.calls.isCalled(dir)) continue;
     if (mayDeclare(config, dir, name)) {
       throw new Refused('shared-source', `${file} may also set var.${name} of ${dir}, which is not tracked`);
     }

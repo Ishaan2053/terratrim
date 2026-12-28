@@ -1,5 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { JUDGE, type Judge, type Judgement } from '../analysis/judge.js';
+import { mapLimit, PARALLEL_READS } from '../core/concurrency.js';
 import { CLOCK, CLOUD, type Clock, type Cloud } from '../core/ports.js';
 import type { Series } from '../core/types.js';
 import { messageOf } from '../core/values.js';
@@ -22,7 +23,10 @@ export class HealthService {
 
   /** Rejects if metrics cannot be read, unless another resource has already regressed. */
   async check(places: readonly PlacedResource[]): Promise<Judgement> {
-    const results = await Promise.allSettled(places.map((place) => this.checkOne(place)));
+    const results = await mapLimit(places, PARALLEL_READS, async (place) => {
+      const [result] = await Promise.allSettled([this.checkOne(place)]);
+      return result;
+    });
     const judged = results.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : []));
     const worst = WORST_FIRST.map((verdict) => judged.find((item) => item.verdict === verdict)).find(Boolean);
     if (worst?.verdict === 'regressed') return worst;

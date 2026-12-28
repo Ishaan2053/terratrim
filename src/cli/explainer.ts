@@ -79,7 +79,7 @@ export class Explainer {
     if (typeof from !== 'string' && typeof from !== 'number')
       return { trail: [], problem: `The state has no ${attribute} for it` };
     const alike = resources.filter(({ kind, attributes }) => kind === resource.kind && attributes[attribute] === from);
-    const { plans, refusals } = this.planner.plan({
+    const { plans, refusals } = await this.planner.plan({
       files: await this.forge.readFiles(await this.forge.headCommit()),
       resources,
       recommendations: alike.map((item) => ({

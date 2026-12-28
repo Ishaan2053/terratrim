@@ -108,6 +108,7 @@ export class AwsCloud implements Cloud {
   private readonly cloudwatch: (region: string) => CloudWatchClient;
   private readonly ec2: (region: string) => EC2Client;
   private readonly rds: (region: string) => RDSClient;
+  private readonly reading = new Map<string, Promise<unknown>>();
 
   constructor(config: { fallbackRegion: string }, factories: Partial<AwsClientFactories> = {}) {
     this.fallbackRegion = config.fallbackRegion;
@@ -134,10 +135,8 @@ export class AwsCloud implements Cloud {
     const values = await fetchGroups(client, groups, start, end);
 
     return wanted.flatMap((metric) => {
-      const byTime = values.get(metric);
-      if (!byTime?.size) return [];
-      const points: DataPoint[] = [...byTime].map(([t, v]) => ({ t, v })).sort((a, b) => a.t - b.t);
-      return [{ metric, periodSeconds, points }];
+      const points = values.get(metric);
+      return points?.length ? [{ metric, periodSeconds, points }] : [];
     });
   }
 
@@ -201,9 +200,7 @@ export class AwsCloud implements Cloud {
         );
     }
     const times = async (groups: QueryGroup[]) =>
-      [...((await fetchGroups(client, groups, start, end)).get('memory_used_percent')?.keys() ?? [])].sort(
-        (a, b) => a - b,
-      );
+      ((await fetchGroups(client, groups, start, end)).get('memory_used_percent') ?? []).map(({ t }) => t);
     const [now, before] = await Promise.all([times(current), times(other)]);
     const lastBefore = before.at(-1);
     if (lastBefore !== undefined) {
@@ -271,13 +268,25 @@ export class AwsCloud implements Cloud {
     return found;
   }
 
+  /** History and tags come from the same description, so whoever asks for both at once causes one request. */
+  private shared<T>(key: string, read: () => Promise<T>): Promise<T> {
+    const known = this.reading.get(key) as Promise<T> | undefined;
+    if (known) return known;
+    const reading = read().finally(() => this.reading.delete(key));
+    this.reading.set(key, reading);
+    return reading;
+  }
+
   private region(resource: ManagedResource): string {
     return resource.region || this.fallbackRegion;
   }
 
   private async instance(resource: ManagedResource): Promise<Instance | null> {
-    const out = await nullIfMissing('InvalidInstanceID.NotFound', () =>
-      this.ec2(this.region(resource)).send(new DescribeInstancesCommand({ InstanceIds: [resource.id] })),
+    const region = this.region(resource);
+    const out = await this.shared(`${region} ${resource.id}`, () =>
+      nullIfMissing('InvalidInstanceID.NotFound', () =>
+        this.ec2(region).send(new DescribeInstancesCommand({ InstanceIds: [resource.id] })),
+      ),
     );
     const found = out?.Reservations?.flatMap((r) => r.Instances ?? []).find((i) => i.InstanceId === resource.id);
     // Terminated instances stay visible for about an hour.
@@ -294,8 +303,11 @@ export class AwsCloud implements Cloud {
 
   private async database(resource: ManagedResource): Promise<DBInstance | null> {
     const id = databaseName(resource);
-    const out = await nullIfMissing('DBInstanceNotFoundFault', () =>
-      this.rds(this.region(resource)).send(new DescribeDBInstancesCommand({ DBInstanceIdentifier: id })),
+    const region = this.region(resource);
+    const out = await this.shared(`${region} database ${id}`, () =>
+      nullIfMissing('DBInstanceNotFoundFault', () =>
+        this.rds(region).send(new DescribeDBInstancesCommand({ DBInstanceIdentifier: id })),
+      ),
     );
     return out?.DBInstances?.[0] ?? null;
   }
@@ -393,9 +405,9 @@ async function fetchGroups(
   groups: readonly QueryGroup[],
   start: number,
   end: number,
-): Promise<Map<MetricName, Map<number, number>>> {
+): Promise<Map<MetricName, DataPoint[]>> {
   const metricOf = new Map(groups.map((g) => [g.resultId, g.metric]));
-  const values = new Map<MetricName, Map<number, number>>();
+  const values = new Map<MetricName, DataPoint[]>();
 
   for (const queries of batches(groups)) {
     let token: string | undefined;
@@ -415,21 +427,30 @@ async function fetchGroups(
         // Reading a failed query as "no data" would hide an outage or a missing permission.
         if (result.StatusCode === 'InternalError' || result.StatusCode === 'Forbidden')
           throw new Error(`CloudWatch could not return ${metric}: ${result.StatusCode}`);
-        const byTime = values.get(metric) ?? new Map<number, number>();
-        values.set(metric, byTime);
-        const worse = metric === 'freeable_memory_bytes' ? Math.min : Math.max;
+        const points = values.get(metric) ?? [];
+        values.set(metric, points);
         result.Timestamps?.forEach((time, i) => {
           const v = result.Values?.[i];
-          if (v === undefined) return;
-          const t = time.getTime();
-          const seen = byTime.get(t);
-          byTime.set(t, seen === undefined ? v : worse(seen, v));
+          if (v !== undefined) points.push({ t: time.getTime(), v });
         });
       }
       token = page.NextToken;
     } while (token);
   }
+  for (const [metric, points] of values) values.set(metric, inOrder(points, metric));
   return values;
+}
+
+/** By time, with the worse of two values for the same moment. */
+function inOrder(points: DataPoint[], metric: MetricName): DataPoint[] {
+  const worse = metric === 'freeable_memory_bytes' ? Math.min : Math.max;
+  const merged: DataPoint[] = [];
+  for (const point of points.sort((a, b) => a.t - b.t)) {
+    const last = merged.at(-1);
+    if (last?.t === point.t) last.v = worse(last.v, point.v);
+    else merged.push(point);
+  }
+  return merged;
 }
 
 function batches(groups: readonly QueryGroup[]): MetricDataQuery[][] {

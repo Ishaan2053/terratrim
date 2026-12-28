@@ -64,8 +64,12 @@ export class Configuration {
   private knownCalls: ModuleCalls | null = null;
   private readonly scopes: Scope[] = [];
 
-  constructor(readonly source: Source) {
-    this.modules = new ModuleReader(source.files);
+  /** Give it the reader of an earlier version of the same source, and only what changed since is parsed. */
+  constructor(
+    readonly source: Source,
+    before?: ModuleReader,
+  ) {
+    this.modules = new ModuleReader(source.files, before);
     this.root = this.enter([], cleanDir(source.rootDir), null);
   }
 
