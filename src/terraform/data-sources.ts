@@ -18,7 +18,8 @@ interface Wait {
 /**
  * Terraform reads a data source during the apply, and so knows nothing about it in the plan, if a resource that it waits
  * for will change. Whatever uses the data source may then be updated or replaced. It waits for resources that it refers
- * to directly, and for all that is behind its `depends_on` and that of the modules around it.
+ * to directly, and for all that is behind its `depends_on` and that of the modules around it. That includes what the
+ * providers of those resources refer to. With a condition, it waits for all that is behind itself.
  * https://github.com/hashicorp/terraform/blob/main/internal/terraform/transform_reference.go
  */
 export class DataSources {
@@ -74,8 +75,10 @@ export class DataSources {
         const dependsOn = attributeOf(block, 'depends_on')?.value.references ?? [];
         const ids = (of: readonly Reference[]) => of.map((reference) => targetOf(scope, reference));
         add(nameOf(block), references);
+        // Any resource may use it, also in the modules below.
+        if (block.type === 'provider') this.link(idOf(scope, nameOf(block)), all);
         if (block.type === 'data') {
-          const through = ids(hasConditions(block) ? references : dependsOn);
+          const through = hasConditions(block) ? [idOf(scope, nameOf(block))] : ids(dependsOn);
           this.waits.push({ place: at(file, block), direct: new Set(ids(references)), through });
         }
         if (block.type !== 'module') continue;

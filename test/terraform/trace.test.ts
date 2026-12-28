@@ -5,6 +5,16 @@ import { planRevert } from '../../src/terraform/edit.js';
 import { BIG, big, codes, recommend, resource, run, SMALL, small, variable, web } from './planning.js';
 
 describe('following a value to its source', () => {
+  it.each([
+    'cpu_options {\n core_count = 2\n threads_per_core = 1\n }\n',
+    'dynamic "cpu_options" {\n for_each = [1]\n content {}\n }\n',
+    'cpu_core_count = 2\n',
+  ])('refuses to change the type of an instance with fixed CPU options: %s', (options) => {
+    const out = run(web(big, options));
+    expect(codes(out)).toEqual(['untraceable-expression']);
+    expect(out.refusals[0]?.detail).toContain('CPU options at main.tf:4');
+  });
+
   it('edits a literal and nothing else', () => {
     const out = run(web(`${big} # keep`));
     expect(out.refusals).toEqual([]);

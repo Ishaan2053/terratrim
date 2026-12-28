@@ -61,6 +61,7 @@ export class Drafter {
       place,
       changes.map((change) => change.attribute),
     );
+    if (changes.some(({ attribute }) => attribute === 'instance_type')) rejectCpuOptions(place);
 
     const draft: Draft = { recommendation, edits: [], insertions: [], trails: [], holders: [], affected: [] };
     const missing: AttributeChange[] = [];
@@ -232,6 +233,22 @@ export class Drafter {
       `${change.attribute} is ${source} at ${at(literal.file, literal.value)} but ${state ?? change.from ?? 'unset'} in state${hint && `. var.${holder.name}: ${hint}`}`,
     );
   }
+}
+
+/**
+ * They are valid for certain types only. If the new type does not have them, the provider may stop the instance to set
+ * them, fail, and not start it again.
+ * https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instance-cpu-options-rules.html
+ */
+function rejectCpuOptions({ file, resource: { body } }: Place): void {
+  const options =
+    body.blocks.find(({ type, labels }) => type === 'cpu_options' || labels[0] === 'cpu_options') ??
+    body.attributes.find(({ name }) => name === 'cpu_core_count' || name === 'cpu_threads_per_core');
+  if (!options) return;
+  throw new Refused(
+    'untraceable-expression',
+    `The CPU options at ${at(file, options)} belong to the current instance type. Change both by hand`,
+  );
 }
 
 export function rejectIgnored({ file, resource, nested }: Place, attributes: string[]): void {

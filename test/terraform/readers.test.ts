@@ -149,6 +149,7 @@ describe('data sources that wait for the resource', () => {
   const data = (body: string) => `data "aws_arn" "d" {\n${body}\n}\n`;
   const on = (...names: string[]) => `depends_on = [${names.join(', ')}]`;
   const module = (name: string, body = '') => `module "${name}" {\n  source = "./${name}"\n${body}\n}\n`;
+  const provider = 'provider "helm" {\n host = aws_instance.web.private_ip\n}\n';
   const condition = 'lifecycle {\n postcondition {\n condition = self.region != ""\n error_message = "no"\n }\n }';
 
   it.each<[string, string, Record<string, string>?]>([
@@ -167,6 +168,12 @@ describe('data sources that wait for the resource', () => {
       module('m', 'id = aws_instance.web.id') + module('n', on('module.m')),
       { 'm/main.tf': 'variable "id" {}\noutput "o" {\n value = var.id\n}\n', 'n/main.tf': data('') },
     ],
+    [
+      'the provider of a resource in a module',
+      `${provider}${module('m')}${data(on('module.m'))}`,
+      { 'm/main.tf': 'resource "helm_release" "x" {}\n' },
+    ],
+    ['its own provider and a condition', provider + data(condition)],
     ['a module that is not read', `module "m" {\n source = "a/b/aws"\n ${on('aws_instance.web')}\n}\n`],
   ])('refuses %s', (_name, text, more = {}) => {
     expect(codes(run({ 'main.tf': web(big) + text, ...more }))).toEqual(['shared-source']);
@@ -179,6 +186,7 @@ describe('data sources that wait for the resource', () => {
 
   it.each<[string, string, Record<string, string>?]>([
     ['a reference through a local', local('aws_instance.web.id') + data('arn = local.x')],
+    ['its own provider', provider + data('')],
     ['another resource', web(big).replace('"web"', '"b"') + data(on('aws_instance.b'))],
     ['a module without data', module('m', on('aws_instance.web')), { 'm/main.tf': 'output "o" {\n value = 1\n}\n' }],
     ['an unrelated module', module('m') + module('n', on('module.m')), { 'm/main.tf': '', 'n/main.tf': data('') }],
