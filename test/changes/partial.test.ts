@@ -27,7 +27,7 @@ const remove = (name: string) => world.machines.delete(name);
 
 /** One change for machines a and b, merged but applied nowhere. */
 async function merged(overrides: Partial<WorkflowOptions> = {}): Promise<void> {
-  world = new World({ a: 70, b: 70 }, true);
+  world = new World({ a: 70, b: 70 }, 'shared');
   workflow = await workflowFor(world, store, overrides);
   await workflow.scan();
   await workflow.advance();

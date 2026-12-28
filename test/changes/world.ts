@@ -16,6 +16,7 @@ import {
 } from '../../src/core/ports.js';
 import type { FileSet, ManagedResource, MetricName, Refusal, Series, SourceEdit } from '../../src/core/types.js';
 import type { DomainEvent } from '../../src/events/events.js';
+import { merge3 } from '../../src/text/diff.js';
 import { createWorkflow, type Workflow } from '../support/workflow.js';
 
 export const HOUR = 3_600_000;
@@ -47,17 +48,25 @@ export class World {
   /** Applied to every forge call, so concurrent workflows really interleave. */
   pause: () => Promise<void> = async () => {};
 
-  /** With `shared`, one local sizes every machine, so they can only change together. */
+  /**
+   * With `shared`, one local sizes every machine, so they can only change together. With `map`, each has its own entry in
+   * one local, on neighbouring lines.
+   */
   constructor(
     machines: Record<string, number> = { web: 70 },
-    private readonly shared = false,
+    private readonly layout: 'blocks' | 'shared' | 'map' = 'blocks',
   ) {
     for (const [name, saving] of Object.entries(machines)) {
       this.machines.set(name, { id: `i-${name}`, type: BIG, saving });
     }
-    const size = shared ? 'local.size' : `"${BIG}"`;
-    const blocks = Object.keys(machines).map((name) => block(name, size));
-    this.commit({ 'main.tf': [...(shared ? [`locals {\n  size = "${BIG}"\n}\n`] : []), ...blocks].join('\n') });
+    const names = Object.keys(machines);
+    const entries = names.map((name) => `    ${name} = "${BIG}"\n`).join('');
+    const { locals, size } = {
+      blocks: { locals: [], size: () => `"${BIG}"` },
+      shared: { locals: [`locals {\n  size = "${BIG}"\n}\n`], size: () => 'local.size' },
+      map: { locals: [`locals {\n  sizes = {\n${entries}  }\n}\n`], size: (name: string) => `local.sizes.${name}` },
+    }[layout];
+    this.commit({ 'main.tf': [...locals, ...names.map((name) => block(name, size(name)))].join('\n') });
   }
 
   get head(): { id: string; files: FileSet } {
@@ -75,9 +84,16 @@ export class World {
     this.commit({ 'main.tf': text.replace(from, () => to) });
   }
 
+  /** Throws on a conflict, like the button that GitHub then disables. */
   merge(number: number): void {
     const pr = this.prs[number - 1]!;
-    this.commit(Object.fromEntries(pr.request.files));
+    const base = this.commits.find(({ id }) => id === pr.request.baseCommit)!.files;
+    const merged = [...pr.request.files].map(([path, content]) => {
+      const text = merge3(base.get(path)!, this.head.files.get(path)!, content);
+      if (text === null) throw new Error(`Pull request #${number} conflicts in ${path}`);
+      return [path, text];
+    });
+    this.commit(Object.fromEntries(merged));
     pr.state = 'merged';
     pr.mergeCommit = this.head.id;
   }
@@ -253,7 +269,7 @@ export class World {
         return [{ recommendations: [item], plan: { edits, trail, affected: [address] } }];
       });
       const [first] = plans;
-      if (!this.shared || !first) return { plans, refusals };
+      if (this.layout !== 'shared' || !first) return { plans, refusals };
       const affected = recommendations.map(({ resource }) => resource.address);
       return { plans: [{ recommendations: [...recommendations], plan: { ...first.plan, affected } }], refusals };
     },
@@ -323,7 +339,8 @@ function block(name: string, size: string): string {
 function sourceType(files: FileSet, name: string): { value: string; start: number; end: number } | null {
   const text = files.get('main.tf') ?? '';
   const own = new RegExp(`"${name}" \\{[^}]*?instance_type = "([^"]*)"`).exec(text);
-  const match = own ?? (text.includes(`"${name}"`) ? / {2}size = "([^"]*)"/.exec(text) : null);
+  const entry = new RegExp(`^ {4}${name} = "([^"]*)"`, 'm').exec(text);
+  const match = own ?? entry ?? (text.includes(`"${name}"`) ? / {2}size = "([^"]*)"/.exec(text) : null);
   if (!match) return null;
   const end = match.index + match[0].length - 1;
   return { value: match[1]!, start: end - match[1]!.length, end };

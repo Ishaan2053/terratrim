@@ -1,7 +1,8 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import type { FileSet, SourceEdit } from '../../src/core/types.js';
-import { applyEdits, planRevert } from '../../src/terraform/edit.js';
+import { applyEdits, planRevert, wouldConflict } from '../../src/terraform/edit.js';
+import { merge3 } from '../../src/text/diff.js';
 
 const files = (text: string): FileSet => new Map([['main.tf', text]]);
 const replace = (text: string, from: string, to: string, nth = 0): SourceEdit => {
@@ -122,6 +123,52 @@ describe('planRevert', () => {
       fc.property(noise, noise, noise, fc.boolean(), (a, b, c, swap) => {
         const build = (block: string) => (swap ? a + db + b + block + c : a + block + b + db + c);
         expect(revert(build(edited))).toBe(build(web));
+      }),
+    );
+  });
+});
+
+describe('wouldConflict', () => {
+  const lines = (count: number) => Array.from({ length: count }, (_, i) => `  k${i} = "big"\n`).join('');
+  const map = `sizes = {\n${lines(6)}}\n`;
+  const entry = (text: string, key: number) => ({
+    files: files(text),
+    edits: [replace(text, `k${key} = "big"`, `k${key} = "small"`)],
+  });
+
+  it('needs one unchanged line in between', () => {
+    const others = [0, 1, 2, 3, 4, 5].filter((key) => wouldConflict(files(map), entry(map, 2), entry(map, key)));
+    expect(others).toEqual([1, 2, 3]);
+  });
+
+  it('compares changes to different versions where they are now', () => {
+    const later = `# one\n# two\n${map}`;
+    expect(wouldConflict(files(later), entry(later, 2), entry(map, 3))).toBe(true);
+    expect(wouldConflict(files(later), entry(map, 2), entry(later, 3))).toBe(true);
+    // Line numbers alone would take these two for neighbours.
+    expect(wouldConflict(files(later), entry(later, 2), entry(map, 5))).toBe(false);
+  });
+
+  it('ignores a change whose lines are gone, and other files', () => {
+    const later = map.replace('k3 = "big"', 'k3 = "huge"');
+    expect(wouldConflict(files(later), entry(later, 2), entry(map, 3))).toBe(false);
+    const both = new Map([...files(map), ['other.tf', map]]);
+    const other = { files: both, edits: [{ ...entry(map, 2).edits[0]!, file: 'other.tf' }] };
+    expect(wouldConflict(both, entry(map, 2), other)).toBe(false);
+  });
+
+  it('agrees with a three-way merge by line', () => {
+    const keys = fc.uniqueArray(fc.integer({ min: 0, max: 11 }), { minLength: 1, maxLength: 3 });
+    fc.assert(
+      fc.property(keys, keys, (one, other) => {
+        const text = lines(12);
+        const change = (wanted: number[], to: string) => ({
+          files: files(text),
+          edits: wanted.map((key) => replace(text, `k${key} = "big"`, `k${key} = "${to}"`)),
+        });
+        const [a, b] = [change(one, 'small'), change(other, 'tiny')];
+        const [left, right] = [a, b].map((item) => applyEdits(item.files, item.edits).get('main.tf')!);
+        expect(wouldConflict(files(text), a, b)).toBe(merge3(text, left!, right!) === null);
       }),
     );
   });

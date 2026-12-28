@@ -171,7 +171,9 @@ async function live(scenario: Scenario, killAt: number, { world, act }: Story = 
     }
     // Everything is recorded, and one more undisturbed scan and tick must leave it alone.
     const before = state;
-    state = store.list()[0]?.state;
+    // The oldest that is not finished, if there are several.
+    const all = store.list().map((change) => change.state);
+    state = all.find((other) => !finished(other)) ?? all[0];
     if (tick > 0 && !died && finished(before) && finished(state)) break;
     act(state);
     world.now += 12 * HOUR;
@@ -183,7 +185,8 @@ async function live(scenario: Scenario, killAt: number, { world, act }: Story = 
     .map(({ to }) => to);
   const announced = changes
     .flatMap(({ id }) => store.events(id))
-    .filter(({ from, to }) => from !== to && NOTIFIED.includes(to));
+    .filter(({ from, to }) => from !== to && NOTIFIED.includes(to))
+    .sort((a, b) => a.at - b.at);
   const { pending } = store.outbox.counts();
   store.close();
   keeper.close();

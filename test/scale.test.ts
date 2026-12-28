@@ -21,8 +21,8 @@ afterEach(() => {
   store.close();
 });
 
-const manyMachines = (count: number, shared = false) =>
-  new World(Object.fromEntries(Array.from({ length: count }, (_, i) => [`m${i}`, 10])), shared);
+const manyMachines = (count: number, layout?: 'shared') =>
+  new World(Object.fromEntries(Array.from({ length: count }, (_, i) => [`m${i}`, 10])), layout);
 
 /** The most calls of one method of `world.cloud` that were unanswered at the same time. */
 function mostAtOnce(world: World, method: 'metrics' | 'liveAttributes'): () => number {
@@ -52,7 +52,7 @@ it('reads the finished changes as often for many resources as for one', async ()
 });
 
 it('reads only a few resources at a time, also when one change covers many', async () => {
-  const world = manyMachines(3 * PARALLEL_READS, true);
+  const world = manyMachines(3 * PARALLEL_READS, 'shared');
   const metrics = mostAtOnce(world, 'metrics');
   const live = mostAtOnce(world, 'liveAttributes');
   const workflow = await workflowFor(world, store);

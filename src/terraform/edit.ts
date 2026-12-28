@@ -42,24 +42,52 @@ export function planRevert(base: FileSet, edits: SourceEdit[], head: FileSet): F
   return reverted;
 }
 
+/** Edits, and the files they were made for. */
+export interface SourceChange {
+  files: FileSet;
+  edits: SourceEdit[];
+}
+
+/**
+ * Whether git could merge only one of two changes into `head`. It reports a conflict for edits on the same or adjacent
+ * lines, and none if an unchanged line lies between them. A change whose lines are no longer in `head` conflicts with what
+ * is there already, whatever becomes of the other, so that does not count.
+ */
+export function wouldConflict(head: FileSet, one: SourceChange, other: SourceChange): boolean {
+  const [ours, theirs] = [editedLines(one, head), editedLines(other, head)];
+  if (!ours || !theirs) return false;
+  return ours.some((a) => theirs.some((b) => a.file === b.file && a.first <= b.last + 1 && b.first <= a.last + 1));
+}
+
+/** The lines of `head` that the edits would replace. Null if one of them cannot be found for certain. */
+function editedLines({ files, edits }: SourceChange, head: FileSet): (Lines & { file: string })[] | null {
+  const found: (Lines & { file: string })[] = [];
+  for (const [file, own] of byFile(edits)) {
+    const before = files.get(file);
+    const now = head.get(file);
+    if (before === undefined || now === undefined) return null;
+    const lines = changedRegions(before, own).map(({ oldFirst, oldLast }) => ({ first: oldFirst, last: oldLast }));
+    const places = locate(before, lines, now);
+    if (!places) return null;
+    found.push(...lines.map(({ first, last }, i) => ({ file, first: places[i]!, last: places[i]! + last - first })));
+  }
+  return found;
+}
+
 function revertFile(before: string, after: string, edits: SourceEdit[], now: string): string | null {
   const oldLines = splitLines(before);
-  const newLines = splitLines(after);
-  const nowLines = splitLines(now);
-  const newScopes = lineScopes(after);
-  const nowScopes = lineScopes(now);
-  if (!newScopes || !nowScopes) return null;
-
-  const splices: { at: number; remove: number; insert: string[] }[] = [];
-  for (const region of changedRegions(before, edits)) {
-    const wanted = newLines.slice(region.newFirst, region.newLast + 1);
-    const scope = newScopes[region.newFirst];
-    if (!scope || find(newLines, newScopes, wanted, scope).length !== 1) return null;
-    const places = find(nowLines, nowScopes, wanted, scope);
-    const at = places[0];
-    if (at === undefined || places.length !== 1) return null;
-    splices.push({ at, remove: wanted.length, insert: oldLines.slice(region.oldFirst, region.oldLast + 1) });
-  }
+  const regions = changedRegions(before, edits);
+  const places = locate(
+    after,
+    regions.map(({ newFirst, newLast }) => ({ first: newFirst, last: newLast })),
+    now,
+  );
+  if (!places) return null;
+  const splices = regions.map(({ oldFirst, oldLast, newFirst, newLast }, i) => ({
+    at: places[i]!,
+    remove: newLast - newFirst + 1,
+    insert: oldLines.slice(oldFirst, oldLast + 1),
+  }));
   splices.sort((a, b) => b.at - a.at);
   if (splices.some((s, i) => i > 0 && s.at + s.remove > splices[i - 1]!.at)) return null;
 
@@ -70,6 +98,11 @@ function revertFile(before: string, after: string, edits: SourceEdit[], now: str
     raw.splice(at, remove, ...insert.map((line, i) => line + (i === insert.length - 1 ? lastEol : eol)));
   }
   return raw.join('\n');
+}
+
+interface Lines {
+  first: number;
+  last: number;
 }
 
 interface Region {
@@ -98,6 +131,26 @@ function changedRegions(before: string, edits: SourceEdit[]): Region[] {
     }
   }
   return regions;
+}
+
+/** Where these lines of `text` start in `now`. Null unless each range is there exactly once, then as well as now. */
+function locate(text: string, ranges: Lines[], now: string): number[] | null {
+  if (text === now) return ranges.map(({ first }) => first);
+  const lines = splitLines(text);
+  const nowLines = splitLines(now);
+  const scopes = lineScopes(text);
+  const nowScopes = lineScopes(now);
+  if (!scopes || !nowScopes) return null;
+  const places: number[] = [];
+  for (const { first, last } of ranges) {
+    const wanted = lines.slice(first, last + 1);
+    const scope = scopes[first];
+    if (!scope || find(lines, scopes, wanted, scope).length !== 1) return null;
+    const found = find(nowLines, nowScopes, wanted, scope);
+    if (found.length !== 1) return null;
+    places.push(found[0]!);
+  }
+  return places;
 }
 
 function find(lines: string[], scopes: string[], wanted: string[], scope: string): number[] {

@@ -4,7 +4,7 @@ import { World } from './world.js';
 
 it('survives an apply that stops halfway and regresses there', { timeout: 120_000 }, async () => {
   const tell = (): Story => {
-    const world = new World({ a: 70, b: 70 }, true);
+    const world = new World({ a: 70, b: 70 }, 'shared');
     world.hot.add('a');
     return {
       world,

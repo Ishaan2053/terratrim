@@ -15,6 +15,7 @@ import { RevertOpenHandler } from './handlers/revert-open.handler.js';
 import { WatchingHandler } from './handlers/watching.handler.js';
 import { HealthService } from './health.service.js';
 import { InventoryService } from './inventory.service.js';
+import { NeighbourService } from './neighbour.service.js';
 import { PlacementService } from './placement.service.js';
 import { ProposalRefresher } from './proposal-refresher.js';
 import { PullRequestService } from './pull-request.service.js';
@@ -45,6 +46,7 @@ import { WorkflowLease } from './workflow-lease.js';
     ClosedHandler,
     RevertClosedHandler,
     ProposalRefresher,
+    NeighbourService,
     PullRequestService,
     ReopenedPullRequestService,
     PlacementService,

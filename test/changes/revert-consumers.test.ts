@@ -8,7 +8,7 @@ import { config, HOUR, portsOf, World } from './world.js';
 
 it('warns in the revert about a resource that joined the shared value after the merge', async () => {
   const store = new SqliteChangeStore(':memory:');
-  const world = new World({ a: 70, b: 70 }, true);
+  const world = new World({ a: 70, b: 70 }, 'shared');
   world.smallCpu = 99;
   // Everything but the tracer is scripted.
   const { scan, advance } = await createWorkflow(portsOf(world, store), config, [], (builder) =>

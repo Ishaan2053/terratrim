@@ -1,11 +1,12 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { CHANGE_STORE, type ChangeStore, CLOCK, type Clock, FORGE, type Forge } from '../../core/ports.js';
 import { DAY_MS } from '../../core/time.js';
-import type { Change } from '../../core/types.js';
+import type { Change, FileSet } from '../../core/types.js';
 import { applyEdits, planRevert } from '../../terraform/edit.js';
 import { ChangeRecorder } from '../change-recorder.js';
 import { WORKFLOW_OPTIONS, type WorkflowOptions } from '../changes.module-definition.js';
 import { pick, sameFiles } from '../file-sets.js';
+import { NeighbourService, REVERTING } from '../neighbour.service.js';
 import { renderChangePr } from '../pr-text.js';
 import { tooSmall } from '../proposal.js';
 import { ProposalRefresher } from '../proposal-refresher.js';
@@ -26,6 +27,7 @@ export class ProposedHandler implements StateHandler {
     @Inject(CLOCK) private readonly clock: Clock,
     @Inject(WORKFLOW_OPTIONS) private readonly options: WorkflowOptions,
     @Inject(ProposalRefresher) private readonly refresher: ProposalRefresher,
+    @Inject(NeighbourService) private readonly neighbours: NeighbourService,
     @Inject(PullRequestService) private readonly pullRequests: PullRequestService,
     @Inject(ChangeRecorder) private readonly recorder: ChangeRecorder,
   ) {}
@@ -43,11 +45,15 @@ export class ProposedHandler implements StateHandler {
       return;
     }
     // An earlier attempt may already have opened its pull request, so finishing it does not add one.
-    if (!attempted && this.store.ids(['pr_open']).length >= this.options.maxOpenPrs) return;
+    if (!attempted && this.store.ids(['pr_open']).length >= this.options.maxOpenPrs) {
+      this.recorder.note(proposed, `Waits until fewer than ${this.options.maxOpenPrs} pull requests are open`);
+      return;
+    }
 
     let change = proposed;
     const head = await this.forge.headCommit();
     const headFiles = await reads.files(head);
+    if (await this.mustWait(proposed, reads, headFiles)) return;
     let baseFiles = await reads.files(change.baseCommit);
     let adopting = false;
 
@@ -57,7 +63,8 @@ export class ProposedHandler implements StateHandler {
       adopting = true;
     } else if (moved || stale) {
       const fresh = await this.refresher.refresh(change, reads, head);
-      if (!fresh) return;
+      // Only now is it certain which lines it edits.
+      if (!fresh || (await this.mustWait(fresh, reads, headFiles))) return;
       change = fresh;
       baseFiles = headFiles;
     }
@@ -73,5 +80,17 @@ export class ProposedHandler implements StateHandler {
     this.recorder.move(change, 'pr_open', `Opened pull request #${pullRequest.number}`, {
       prNumber: pullRequest.number,
     });
+  }
+
+  private async mustWait(change: Change, reads: RunReads, head: FileSet): Promise<boolean> {
+    const other = await this.neighbours.blocking(change, reads, head);
+    if (!other) return false;
+    const kind = REVERTING.includes(other.state) ? 'revert' : 'pull request';
+    const { address } = other.recommendations[0]!.resource;
+    this.recorder.note(
+      change,
+      `Waits until the ${kind} for ${address} (change ${other.id}) is merged or closed, because it edits the same or adjacent lines`,
+    );
+    return true;
   }
 }
