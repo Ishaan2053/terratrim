@@ -48,6 +48,14 @@ To make a missing Terraform an error, and to search further than usual (`TERRAFO
 REQUIRE_TERRAFORM_ORACLE=1 TERRAFORM_RUNS=300 TERRAFORM_SEED=7 npm test -- test/terraform/oracle.test.ts test/terraform/updates.test.ts
 ```
 
+**The workflow against GitHub.com.** CI does not run this, so run it when you change `src/github` or how pull requests are opened. It
+needs a private repository that has a first commit and is there for nothing else, and a token that can write to it. It leaves the default
+branch alone and deletes its own branches, but the merged and closed pull requests stay. It takes about six minutes.
+
+```sh
+LIVE_GITHUB_REPO=you/terratrim-live-test GITHUB_TOKEN=... npm test -- test/live
+```
+
 **Terraform on our edits.** This applies the planned edits to a copy of `examples/shop`. It needs Terraform and downloads the AWS
 provider, but uses no credentials.
 

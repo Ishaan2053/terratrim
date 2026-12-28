@@ -344,7 +344,7 @@ gets the same ports as in production and nothing else. Load is defined in absolu
 instance shows higher percentages because it is smaller, not because a script says so. The pretend `terraform apply` reads
 the merged source through the real parser and tracer.
 
-It cannot show that real CloudWatch data, provider behaviour or GitHub responses match our assumptions. Three tests go further:
+It cannot show that real CloudWatch data, provider behaviour or GitHub responses match our assumptions. Four tests go further:
 
 - `test/terraform/oracle.test.ts` compares the tracer and its edits with what Terraform and the AWS provider plan for new resources.
 - `test/terraform/updates.test.ts` does the same for resources that exist. It makes up a state from what Terraform plans to create, checks
@@ -359,3 +359,6 @@ It cannot show that real CloudWatch data, provider behaviour or GitHub responses
   - drift, and whether AWS accepts the change, because nothing is applied.
 - `test/e2e` runs the built `serve` as real processes, against fake servers for AWS, GitHub and the webhook, and kills them at chosen
   and unplanned moments.
+- `test/live` runs the same `serve` against GitHub.com, with AWS still fake, from a finding to the merged revert. It covers the three ways
+  to merge, and kills the process just before and just after GitHub creates a pull request. It needs a token and a private repository, so
+  CI does not run it.
