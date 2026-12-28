@@ -126,3 +126,4 @@ jobs:
           persist-credentials: false
       - run: docker build --tag terratrim .
       - run: bash scripts/smoke-image.sh terratrim
+      - run: bash scripts/smoke-compose.sh
