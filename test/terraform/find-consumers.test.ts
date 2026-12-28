@@ -29,6 +29,12 @@ describe('resources that use an edited value', () => {
     expect(search(before, after).addresses).toEqual(['aws_instance.new', 'aws_instance.web']);
   });
 
+  it('recognises a value inside parentheses or a template', () => {
+    const before = { 'main.tf': `locals {\n  size = (${big})\n}\n${web('local.size')}` };
+    const after = { 'new.tf': other('new', `"\${local.size}"`) };
+    expect(search(before, after)).toEqual({ addresses: ['aws_instance.new', 'aws_instance.web'], problems: [] });
+  });
+
   it('follows module arguments and literals inside a module', () => {
     const a = 'module.a.aws_instance.web';
     const module = variable(undefined) + web('var.size');

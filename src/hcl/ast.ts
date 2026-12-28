@@ -45,7 +45,8 @@ export interface Reference {
  * `string`/`number`/`bool`/`null` are bare literals (a string has no interpolation; `value` is unescaped).
  * `reference` is an expression that is nothing but one reference.
  * `object`/`tuple` keep children so values can be reached through them.
- * Everything else (templates, calls, conditionals, operators, for-expressions, heredocs) is `opaque`.
+ * `wrapped` is `(inner)` or `"${inner}"`, which are worth exactly what is inside, whatever its type.
+ * Everything else (other templates, calls, conditionals, operators, for-expressions, heredocs) is `opaque`.
  * `references` lists every reference anywhere inside, including inside templates and nested children.
  */
 export type Expression = { range: Range; references: Reference[] } & (
@@ -56,6 +57,7 @@ export type Expression = { range: Range; references: Reference[] } & (
   | { kind: 'reference'; reference: Reference }
   | { kind: 'object'; entries: { key: string | null; value: Expression }[] }
   | { kind: 'tuple'; items: Expression[] }
+  | { kind: 'wrapped'; inner: Expression }
   | { kind: 'opaque' }
 );
 

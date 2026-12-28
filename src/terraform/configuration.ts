@@ -14,6 +14,7 @@ import {
   type Named,
   plainName,
   rejectRepeatedAttributes,
+  unwrap,
 } from './syntax.js';
 import { isSharedVarFile, type Source, varFileHint, varFilePaths } from './var-files.js';
 
@@ -132,11 +133,11 @@ export class Configuration {
     const seen = new Set<Expression>();
     let nullMeansDefault = false;
     for (;;) {
-      const { value } = step;
+      const value = unwrap(step.value);
       if (value.kind === 'string' || value.kind === 'number' || value.kind === 'null') {
         return { value, file: step.file, holder: step.holder, hops, nullMeansDefault };
       }
-      const target = value.kind === 'reference' ? plainName(value) : null;
+      const target = plainName(value);
       if (!target) {
         const text = step.file.text.slice(value.range.start, value.range.end).replace(/\s+/g, ' ');
         const shown = text.length > 80 ? `${text.slice(0, 77)}...` : text;

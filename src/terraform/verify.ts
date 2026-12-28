@@ -7,7 +7,7 @@ import { applyEdits } from './edit.js';
 import { fileSet } from './files.js';
 import { sameValue } from './literals.js';
 import { sourceName } from './root-volume.js';
-import { attributeOf } from './syntax.js';
+import { attributeOf, unwrap } from './syntax.js';
 import type { Source } from './var-files.js';
 
 /** Reads the edited files from scratch: each target must be reached, and nothing else may have changed. */
@@ -48,10 +48,11 @@ function outline(file: HclFile, edits: SourceEdit[], insertions: Insertion[]): s
   const lines: string[] = [];
   const visit = (body: Body) => {
     for (const { name, nameRange, value } of body.attributes) {
-      const edit = edits.find(
-        (e) => e.file === file.path && e.start === value.range.start && e.end === value.range.end,
-      );
-      lines.push(`${name} = ${edit?.replacement ?? file.text.slice(value.range.start, value.range.end)}`);
+      const { start, end } = value.range;
+      const literal = unwrap(value).range;
+      const edit = edits.find((e) => e.file === file.path && e.start === literal.start && e.end === literal.end);
+      const { start: from, end: to, replacement } = edit ?? { start: end, end, replacement: '' };
+      lines.push(`${name} = ${file.text.slice(start, from)}${replacement}${file.text.slice(to, end)}`);
       const added = insertions.find((i) => i.file === file.path && i.after === nameRange.start);
       for (const attribute of added?.attributes ?? []) lines.push(`${attribute.name} = ${attribute.value}`);
     }

@@ -10,7 +10,15 @@ export interface Located<T> {
 
 export type Named = 'var' | 'local';
 
-export function plainName(value: Expression): { kind: Named; name: string } | null {
+/** What `(x)` and `"${x}"` stand for. */
+export function unwrap(value: Expression): Expression {
+  let inner = value;
+  while (inner.kind === 'wrapped') inner = inner.inner;
+  return inner;
+}
+
+export function plainName(written: Expression): { kind: Named; name: string } | null {
+  const value = unwrap(written);
   if (value.kind !== 'reference' || !value.reference.complete) return null;
   const [kind, name, ...rest] = value.reference.path;
   if ((kind !== 'var' && kind !== 'local') || name === undefined || rest.length > 0) return null;

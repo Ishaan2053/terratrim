@@ -223,17 +223,20 @@ export class Parser {
         return this.word(token);
       case 'quote-open': {
         const value = this.template(token, 'quote-close');
-        return node(value === null ? { kind: 'opaque' } : { kind: 'string', value });
+        if (value === null) return node({ kind: 'opaque' });
+        return node(typeof value === 'string' ? { kind: 'string', value } : { kind: 'wrapped', inner: value });
       }
       case 'heredoc-open':
         this.template(token, 'heredoc-close');
         return node({ kind: 'opaque' });
       case '(':
-        this.withNewlines(false, () => {
-          this.expression();
-          this.expect(')', '")"', token);
-        });
-        return node({ kind: 'opaque' });
+        return node(
+          this.withNewlines(false, () => {
+            const inner = this.expression();
+            this.expect(')', '")"', token);
+            return { kind: 'wrapped', inner };
+          }),
+        );
       case '[':
         return node(this.withNewlines(false, () => this.tuple(token)));
       case '{':
@@ -319,7 +322,7 @@ export class Parser {
         return this.text.slice(key.range.start, key.range.end);
       case 'reference': {
         if (!key.reference.complete || key.reference.path.length > 1) return null;
-        // A bare word here is a name, not a reference. `(word)` would be one, and is opaque.
+        // A bare word here is a name, not a reference. `(word)` would be one, and is wrapped.
         this.references.length = from;
         return key.reference.path[0]!;
       }
@@ -357,33 +360,36 @@ export class Parser {
 
   // -------------------------------------------------------------- templates
 
-  /** Reads to the closing delimiter. Returns the text, or null if there is anything but text. */
-  private template(open: Token, close: 'quote-close' | 'heredoc-close'): string | null {
+  /** Reads to the closing delimiter. Returns the text, the expression if one is all there is, or null for any mixture. */
+  private template(open: Token, close: 'quote-close' | 'heredoc-close'): string | Expression | null {
     const directives: { keyword: 'if' | 'for' | 'else'; token: Token }[] = [];
     let literal = '';
     let plain = true;
-    for (;;) {
+    let only: Expression | null = null;
+    for (let parts = 1; ; parts++) {
       const token = this.read();
       if (token.type === close) break;
       if (token.type === 'text') {
+        only = null;
         if (close === 'quote-close') literal += this.unescape(token);
         continue;
       }
       plain = false;
       if (token.type !== 'interpolation' && token.type !== 'directive') this.unexpected(token, 'text', open);
-      this.withNewlines(false, () => {
-        if (token.type === 'interpolation') this.expression();
-        else this.directive(token, directives);
+      const inner = this.withNewlines(false, () => {
+        const value = token.type === 'interpolation' ? this.expression() : this.directive(token, directives);
         this.expect('template-end', '"}"', token);
+        return value;
       });
+      only = parts === 1 ? inner : null;
     }
     const unclosed = directives.at(-1);
     if (unclosed) this.fail(unclosed.token.start, `this template "${unclosed.keyword}" is not closed`);
     // Terraform normalises every string this way, so state holds the same form.
-    return plain ? literal.normalize('NFC') : null;
+    return plain ? literal.normalize('NFC') : only;
   }
 
-  private directive(open: Token, stack: { keyword: 'if' | 'for' | 'else'; token: Token }[]): void {
+  private directive(open: Token, stack: { keyword: 'if' | 'for' | 'else'; token: Token }[]): null {
     const token = this.expect('ident', 'a template directive', open);
     const keyword = this.slice(token);
     const current = stack.at(-1)?.keyword;
@@ -403,6 +409,7 @@ export class Parser {
     } else {
       this.fail(token.start, 'unexpected template directive');
     }
+    return null;
   }
 
   private unescape(token: Token): string {

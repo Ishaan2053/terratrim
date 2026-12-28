@@ -32,6 +32,19 @@ describe('following a value to its source', () => {
     ]);
   });
 
+  it('looks through parentheses and templates that hold one expression', () => {
+    const size = `("\${local.size}")`;
+    const locals = (value: string) => `locals {\n  size = "\${(${value})}" # keep\n}\n`;
+    const out = run(`${locals(big)}${web(size)}`);
+    expect(out.refusals).toEqual([]);
+    expect(out.after).toEqual([{ 'main.tf': `${locals(small)}${web(size)}` }]);
+  });
+
+  it.each([`"\${var.size} "`, `"\${var.size}\${""}"`, '(var.size)[0]', '(true ? var.size : null)'])(
+    'does not look through %s',
+    (value) => expect(codes(run(variable(big) + web(value)))).toEqual(['untraceable-expression']),
+  );
+
   it('follows a value through nested modules', () => {
     const files = {
       'main.tf': `module "outer" {\n  source = "./outer"\n  size = ${big}\n}\n`,

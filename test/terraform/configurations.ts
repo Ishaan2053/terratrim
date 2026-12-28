@@ -153,9 +153,17 @@ export const handwritten: Record<string, Files> = {
       variable('sizes', 'default = { big = 10 }') + volume('refuse_object', 'var.sizes_X.big'),
       volume('refuse_condition', 'true ? 11 : 12'),
       volume('refuse_call', 'max(13, 14)'),
-      variable('size', 'default = 15') + volume('refuse_template', '"${var.size_X}"'),
-      volume('refuse_parentheses', '(var.size_X)'),
+      variable('size', 'default = 15') + volume('refuse_text', '"1${var.size_X}"'),
     ].join(''),
+  },
+  wrappers: {
+    [main]: [
+      variable('size', 'default = "${10}"') + locals('size_X = (var.size_X)'),
+      volume('v', '"${local.size_X}"') + volume('w', '("${(11)}")') + volume('text', '"${"12"}"'),
+      variable('strict', 'default = 13\nnullable = false') + call('m', MODULE, 'size_X = "${(var.strict_X)}"'),
+      call('null', MODULE, 'size_X = (null)'),
+    ].join(''),
+    'modules/m_X/main.tf': sized('default = 14'),
   },
   'attributes that are added': {
     [main]: volume('v', '10', '  type              = "gp2"\n'),
@@ -182,7 +190,8 @@ export const generated: fc.Arbitrary<Files> = fc.gen().map((g) => {
       if (chance(4)) return 'null';
       if (names.length === 0 || chance(20)) return literal();
       const name = pick(...names);
-      return chance(4) ? pick(`tonumber(${name})`, `true ? ${name} : null`) : name;
+      if (chance(4)) return pick(`tonumber(${name})`, `true ? ${name} : null`);
+      return chance(15) ? pick(`(${name})`, `"\${${name}}"`) : name;
     };
 
     let text = '';

@@ -6,7 +6,7 @@ import { Configuration, type Holder } from './configuration.js';
 import { consumersOf } from './consumers.js';
 import { ModuleReader } from './module-reader.js';
 import { nestedBlock } from './root-volume.js';
-import { attributesIn, cleanDir } from './syntax.js';
+import { attributesIn, cleanDir, unwrap } from './syntax.js';
 import type { Source } from './var-files.js';
 
 export interface ConsumerSearch {
@@ -49,7 +49,7 @@ function holderAt(modules: ModuleReader, { file: path, start, end }: SourceEdit,
   const file = modules.parse(path);
   const place = { file: path, dir: posix.dirname(path) };
   for (const { attribute, blocks } of attributesIn(file.body)) {
-    const { range } = attribute.value;
+    const { range } = unwrap(attribute.value);
     if (range.start !== start || range.end !== end) continue;
     const [block, inner] = blocks;
     const { name } = attribute;

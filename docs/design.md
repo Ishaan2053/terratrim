@@ -25,10 +25,11 @@ Other clouds, Kubernetes, reserved instances and savings plans, automatic mergin
 ## Tracing rules
 
 1. Start at the resource block for a state address and follow the attribute: literal, `var.x`, `local.x`, module arguments.
+   `(x)` and `"${x}"` are read as `x`, which is how Terraform evaluates them.
 2. Variable precedence in the root module follows Terraform: `terraform.tfvars`, then `*.auto.tfvars` in name order, then
    explicitly configured var files, then the default. A configured var file is looked up from the repository root first,
    then from the root module.
-3. Every other expression is refused: conditionals, calls, templates, indexing, `each.value`, data sources.
+3. Every other expression is refused: conditionals, calls, templates with any other text, indexing, `each.value`, data sources.
 4. The value found in source must equal the value in state. Otherwise it is drift, and refused.
 5. The edit location is then searched in reverse. Every managed resource whose value flows from it must have the same
    recommendation. Any other use of the same variable or local that cannot be followed is a refusal. So is reading the resource

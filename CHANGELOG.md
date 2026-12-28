@@ -5,6 +5,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- Values written as `"${var.size}"` or `(var.size)` are followed. Before, they and everything that shared the value were refused.
+
 ### Fixed
 
 - Two processes that start at the same moment on a new database no longer make one of them fail with `database is locked`.

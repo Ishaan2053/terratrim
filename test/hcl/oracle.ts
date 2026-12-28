@@ -79,6 +79,7 @@ function convertExpression(e: Expression, at: Convert): unknown {
     references: e.references.map((r) => ({ path: r.path, complete: r.complete, range: at(r.range) })),
   };
   if ('value' in e) out['value'] = e.value;
+  if (e.kind === 'wrapped') out['inner'] = convertExpression(e.inner, at);
   // Go leaves out empty lists.
   if (e.kind === 'object' && e.entries.length > 0) {
     out['entries'] = e.entries.map(({ key, value }) => ({ key, value: convertExpression(value, at) }));

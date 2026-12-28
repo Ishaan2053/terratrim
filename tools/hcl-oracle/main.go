@@ -64,6 +64,7 @@ type expr struct {
 	Value      any         `json:"value,omitempty"`
 	Entries    []entry     `json:"entries,omitempty"`
 	Items      []*expr     `json:"items,omitempty"`
+	Inner      *expr       `json:"inner,omitempty"`
 }
 
 func main() {
@@ -162,6 +163,10 @@ func convertExpr(e hclsyntax.Expression) *expr {
 		for _, item := range e.Exprs {
 			out.Items = append(out.Items, convertExpr(item))
 		}
+	case *hclsyntax.ParenthesesExpr:
+		out.Kind, out.Inner = "wrapped", convertExpr(e.Expression)
+	case *hclsyntax.TemplateWrapExpr:
+		out.Kind, out.Inner = "wrapped", convertExpr(e.Wrapped)
 	default:
 		if root, _ := chainRoot(e); root != nil {
 			out.Kind = "reference"

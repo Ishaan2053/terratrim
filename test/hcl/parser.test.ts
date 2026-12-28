@@ -94,12 +94,13 @@ describe('expressions', () => {
 
   // Anything here that looked like a plain value could be edited or followed as one.
   it.each([
-    ['"${var.x}"', ['var.x']],
     ['"m7g.${var.x}"', ['var.x']],
     ['"%{ if var.on }m7g%{ else }${local.b}%{ endif }"', ['var.on', 'local.b']],
-    ['"${"${var.x}"}"', ['var.x']],
-    ['(var.x)', ['var.x']],
-    ['("m7g")', []],
+    ['"${var.x}${var.y}"', ['var.x', 'var.y']],
+    ['" ${var.x}"', ['var.x']],
+    ['"${var.x} "', ['var.x']],
+    ['(var.x).y', ['var.x']],
+    ['-(5)', []],
     ['-5', []],
     ['1e999', []],
     ['!var.x', ['var.x']],
@@ -114,6 +115,26 @@ describe('expressions', () => {
     const e = value(source);
     expect(e.kind).toBe('opaque');
     expect(paths(e)).toEqual(expected);
+  });
+
+  it.each([
+    ['(var.x)', 'reference', 'var.x'],
+    ['("m7g")', 'string', '"m7g"'],
+    ['"${var.x}"', 'reference', 'var.x'],
+    ['"${~ 5 ~}"', 'number', '5'],
+  ])('looks inside %s', (source, kind, inside) => {
+    const e = value(source);
+    if (e.kind !== 'wrapped') throw new Error(e.kind);
+    expect(e.inner.kind).toBe(kind);
+    expect(source.slice(e.inner.range.start - 4, e.inner.range.end - 4)).toBe(inside);
+    expect(paths(e)).toEqual(paths(e.inner));
+  });
+
+  it('looks inside wrappers one at a time', () => {
+    expect(value('("${(var.x)}")')).toMatchObject({
+      kind: 'wrapped',
+      inner: { kind: 'wrapped', inner: { kind: 'wrapped', inner: { kind: 'reference' } } },
+    });
   });
 
   it('lists an index key after the chain it belongs to', () => {
