@@ -81,6 +81,7 @@ jobs:
     timeout-minutes: 15
     env:
       SHOP: ${{ github.workspace }}/.tmp/shop
+      TF_PLUGIN_CACHE_DIR: ${{ github.workspace }}/.tmp/plugins
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -96,7 +97,7 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run build
       - name: Copy the example
-        run: mkdir -p .tmp && cp -R examples/shop "$SHOP"
+        run: mkdir -p "$TF_PLUGIN_CACHE_DIR" && cp -R examples/shop "$SHOP"
       - run: terraform -chdir="$SHOP" init -backend=false -input=false
       - name: Check it before the edits
         run: |
@@ -108,6 +109,12 @@ jobs:
         run: |
           terraform -chdir="$SHOP" fmt -check -diff -recursive
           terraform -chdir="$SHOP" validate
+      - name: Compare the tracer with what Terraform plans
+        run: npm test -- test/terraform/oracle.test.ts
+        env:
+          # Without this the comparison is skipped when Terraform is missing.
+          REQUIRE_TERRAFORM_ORACLE: '1'
+          TERRAFORM_RUNS: '150'
 
   docker:
     name: Docker image

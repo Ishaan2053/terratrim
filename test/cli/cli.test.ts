@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { type AddressInfo, createServer } from 'node:net';
 import { join, resolve } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -218,34 +218,25 @@ describe('over the AWS wire formats', { timeout: 60_000 }, () => {
     const { code, out, err } = await run(args, { cloud: undefined });
     expect({ code, err }).toEqual({ code: 0, err: '' });
     check(out);
-    expect([...aws.calls].sort()).toEqual([
-      'DescribeDBInstances',
-      'DescribeEvents',
-      'DescribeInstances',
-      'DescribeVolumes',
-      'DescribeVolumesModifications',
-      'GetMetricData',
-      'GetObject',
-      'ListMetrics',
-    ]);
+    // One of each per resource: eight instances, a database and a volume.
+    expect(Object.fromEntries(aws.calls)).toEqual({
+      DescribeDBInstances: 1,
+      DescribeEvents: 1,
+      DescribeInstances: 8,
+      DescribeVolumes: 1,
+      DescribeVolumesModifications: 1,
+      GetMetricData: 10,
+      GetObject: 1,
+      ListMetrics: 8,
+    });
   });
 
-  it.skipIf(!builtAfterSource())('works from the built command (needs an up to date `npm run build`)', async () => {
+  it('works from the built command', async () => {
     const { code, out, err } = await spawnBuilt(args, env);
     expect({ code, err }).toEqual({ code: 0, err: '' });
     check(out);
   });
 });
-
-function builtAfterSource(): boolean {
-  const main = join(root, 'dist/main.js');
-  if (!existsSync(main)) return false;
-  const src = join(root, 'src');
-  const newest = readdirSync(src, { recursive: true, encoding: 'utf8' })
-    .filter((file) => file.endsWith('.ts'))
-    .reduce((latest, file) => Math.max(latest, statSync(join(src, file)).mtimeMs), 0);
-  return statSync(main).mtimeMs > newest;
-}
 
 function spawnBuilt(args: string[], env: Record<string, string>) {
   return new Promise<{ code: number | null; out: string; err: string }>((done) => {

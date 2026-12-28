@@ -36,8 +36,12 @@ export interface Reply {
   body?: unknown;
   headers?: Record<string, string>;
 }
-/** Return a reply to replace the real one, `'cut'` to drop the connection mid-body, or nothing to carry on. */
-type Intercept = (seen: Seen) => Reply | 'cut' | undefined;
+type Interception = Reply | 'cut' | undefined;
+/**
+ * Return a reply to replace the real one, `'cut'` to drop the connection mid-body, or nothing to carry on. A promise keeps
+ * the client waiting until it settles.
+ */
+type Intercept = (seen: Seen) => Interception | Promise<Interception>;
 export type FileSpec = string | Buffer | { mode: Mode; content?: string; sha?: string };
 
 const TYPES = { '040000': 'tree', '160000': 'commit' } as Partial<Record<Mode, string>>;
@@ -144,6 +148,17 @@ export class FakeGitHub {
     return full;
   }
 
+  /** Somebody merges an open pull request. Nobody else may have changed the base branch since it was opened. */
+  merge(number: number): void {
+    const pull = this.pulls[number - 1]!;
+    const [base, head] = [this.refs.get(pull.base)!, this.refs.get(pull.head)!];
+    if (pull.state !== 'open' || !this.isAncestor(base, head)) throw new Error(`Cannot merge #${number}`);
+    pull.mergeCommit = this.commit(this.commits.get(head)!.tree, [base, head], pull.title);
+    this.refs.set(pull.base, pull.mergeCommit);
+    pull.state = 'closed';
+    pull.mergedAt = new Date().toISOString();
+  }
+
   private flatten(tree: string, prefix = ''): Map<string, { mode: Mode; sha: string }> {
     const out = new Map<string, { mode: Mode; sha: string }>();
     for (const e of this.trees.get(tree) ?? []) {
@@ -195,10 +210,10 @@ export class FakeGitHub {
       body: chunks.length ? (JSON.parse(Buffer.concat(chunks).toString()) as Record<string, unknown>) : {},
     };
     this.seen.push(seen);
-    let reply = this.intercept(this.before, seen);
+    let reply = await this.intercept(this.before, seen);
     if (!reply) {
       const real = this.route(seen);
-      reply = this.intercept(this.after, seen) ?? real;
+      reply = (await this.intercept(this.after, seen)) ?? real;
     }
     if (reply === 'cut') {
       res.writeHead(seen.method === 'POST' ? 201 : 200, {
@@ -212,7 +227,7 @@ export class FakeGitHub {
     res.end(JSON.stringify(reply.body ?? { message: 'injected' }));
   }
 
-  private intercept(list: typeof this.before, seen: Seen): Reply | 'cut' | undefined {
+  private intercept(list: typeof this.before, seen: Seen): ReturnType<Intercept> {
     const hit = list.find((h) => h.left > 0 && h.method === seen.method && h.path.test(seen.path));
     if (!hit) return undefined;
     hit.left--;
